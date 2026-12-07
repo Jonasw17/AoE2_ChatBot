@@ -101,6 +101,28 @@ TECH_ALIASES = {
     'ballistic': 'Ballistics',
 }
 
+# Upgrades that matter for a unit type, shown per civ by `?unit <unit> <civ>`.
+# Names are checked against the civ trees by tests/test_retriever.py.
+_ARCHER_ATTACK = ['Fletching', 'Bodkin Arrow', 'Bracer', 'Thumb Ring', 'Ballistics', 'Chemistry']
+_ARCHER_ARMOR = ['Padded Archer Armor', 'Leather Archer Armor', 'Ring Archer Armor']
+_MELEE_ATTACK = ['Forging', 'Iron Casting', 'Blast Furnace']
+_CAV_ARMOR = ['Scale Barding Armor', 'Chain Barding Armor', 'Plate Barding Armor']
+_INF_ARMOR = ['Scale Mail Armor', 'Chain Mail Armor', 'Plate Mail Armor']
+UNIT_TYPE_TECHS = {
+    'Archer': _ARCHER_ATTACK + _ARCHER_ARMOR + ['Conscription'],
+    'Cavalry Archer': _ARCHER_ATTACK + _ARCHER_ARMOR + ['Parthian Tactics', 'Bloodlines',
+                                                        'Husbandry', 'Conscription'],
+    'Cavalry': _MELEE_ATTACK + _CAV_ARMOR + ['Bloodlines', 'Husbandry', 'Conscription'],
+    'Camel': _MELEE_ATTACK + _CAV_ARMOR + ['Bloodlines', 'Husbandry', 'Conscription'],
+    'Elephant': _MELEE_ATTACK + _CAV_ARMOR + ['Bloodlines', 'Husbandry', 'Conscription'],
+    'Infantry': _MELEE_ATTACK + _INF_ARMOR + ['Squires', 'Arson', 'Conscription'],
+    'Gunpowder': _ARCHER_ARMOR + ['Chemistry', 'Conscription'],
+    'Siege': ['Siege Engineers', 'Chemistry'],
+    'Monk': ['Redemption', 'Atonement', 'Sanctity', 'Fervor', 'Block Printing',
+             'Illumination', 'Herbal Medicine', 'Theocracy'],
+    'Ship': ['Careening', 'Dry Dock', 'Shipwright', 'Chemistry'],
+}
+
 # Queries shorter than this use plain ratio: WRatio would match them as a substring
 # of almost any long name.
 _SHORT_QUERY = 4
@@ -171,6 +193,38 @@ class DataRetriever:
         return self._match(building_name, self.data_manager.get_building_names(),
                            BUILDING_ALIASES)
 
+    def _strict_civ(self, text):
+        """Civ for a query suffix like 'brits' / 'britons' / 'brit'. Stricter than
+        fuzzy_match_civ so that '?unit teutonic knight' isn't read as a civ."""
+        q = _norm(text)
+        civs = self.data_manager.get_civ_names()
+        by_lower = {c.lower(): c for c in civs}
+        if q in by_lower:
+            return by_lower[q]
+        if CIV_ALIASES.get(q, '').lower() in by_lower:
+            return by_lower[CIV_ALIASES[q].lower()]
+        if len(q) >= 4:
+            prefixed = [c for c in civs if c.lower().startswith(q)]
+            if len(prefixed) == 1:
+                return prefixed[0]
+        match = process.extractOne(q, civs, scorer=fuzz.ratio, processor=utils.default_process,
+                                   score_cutoff=88)
+        return match[0] if match else None
+
+    def split_unit_and_civ(self, text):
+        """'arbalester britons' -> ('arbalester', 'Britons'); 'knight' -> ('knight', None)"""
+        q = _norm(text or '')
+        if q in {name.lower() for name in self.get_all_units()}:
+            return text, None
+        words = q.split()
+        for size in (1, 2):
+            if len(words) > size:
+                civ = self._strict_civ(' '.join(words[-size:]))
+                unit_part = ' '.join(words[:-size])
+                if civ and self.fuzzy_match_unit(unit_part):
+                    return unit_part, civ
+        return text, None
+
     @staticmethod
     def suggest(choices, current, limit=25):
         """Names for slash-command autocomplete: prefix matches, then substring matches.
@@ -192,6 +246,9 @@ class DataRetriever:
         return self.suggest(self.get_all_civs(), current)
 
     def suggest_units(self, current):
+        unit_part, civ = self.split_unit_and_civ(current)
+        if civ:
+            return [f"{unit} {civ}" for unit in self.suggest(self.get_all_units(), unit_part)]
         return self.suggest(self.get_all_units(), current)
 
     def suggest_techs(self, current):
@@ -243,6 +300,41 @@ class DataRetriever:
         if not matched_name:
             return None
         return self.data_manager.get_unit_data(matched_name)
+
+    def get_unit_report(self, query):
+        """Unit info plus tech tree context: where it's trained, its upgrade line, which civs
+        get it, and, for '?unit <unit> <civ>', that civ's version."""
+        unit_query, civ = self.split_unit_and_civ(query)
+        unit = self.get_unit_info(unit_query)
+        if not unit:
+            return None
+        dm = self.data_manager
+        unit_id = unit['Unit_Id']
+        availability = dm.get_unit_availability(unit_id)
+        unit['Availability'] = availability
+        unit['Production'] = dm.get_unit_production(unit_id, civ)
+        unit['Upgrade_Line'] = dm.get_upgrade_line(unit_id, civ)
+        if civ:
+            classification = unit.get('Counter_Info', {}).get('classification', '')
+            techs = dm.get_civ_tech_status(civ, UNIT_TYPE_TECHS.get(classification, []))
+            parsed = dm.get_civ_parsed_info(civ) or {}
+            unit['Civ'] = {
+                'name': civ,
+                'civ_type': parsed.get('civ_type', ''),
+                'available': bool(availability) and civ in availability['available'],
+                'techs': {name: ok for name, ok in techs.items() if ok is not None},
+            }
+        return unit
+
+    def get_counter_report(self, query):
+        """Unit info plus the units that deal bonus damage to it."""
+        unit_query, _ = self.split_unit_and_civ(query)
+        unit = self.get_unit_info(unit_query)
+        if not unit:
+            return None
+        unit['Bonus_Damage_From'] = self.data_manager.get_bonus_damage_sources(unit['name'])
+        unit['Availability'] = self.data_manager.get_unit_availability(unit['Unit_Id'])
+        return unit
 
     def get_tech_info(self, tech_name):
         """Get technology information by name"""

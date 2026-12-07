@@ -154,3 +154,217 @@ def civ_embed(civ, prefix='?', compact=False):
     else:
         embed.set_footer(text=f"Title links to the full tech tree  ·  {prefix}compare {name.lower()} <civ>")
     return embed
+
+
+# ----------------------------------------------------------------------
+# Units (?unit, ?counter)
+# ----------------------------------------------------------------------
+
+UNIT_TYPE_STYLE_KEY = {'Ship': 'naval'}
+
+
+def unit_style(classification):
+    key = UNIT_TYPE_STYLE_KEY.get(classification, (classification or '').lower())
+    icon, color = CIV_TYPE_STYLE.get(key, ('🔹', 0x95A5A6))
+    return icon, discord.Color(color)
+
+
+def cost_str(cost):
+    """{'Food': 60, 'Gold': 75} -> '60F 75G'"""
+    if not isinstance(cost, dict):
+        return str(cost) if cost else ''
+    parts = [f"{cost[key]}{key[0]}" for key in ('Food', 'Wood', 'Gold', 'Stone') if cost.get(key)]
+    return ' '.join(parts) or 'free'
+
+
+def _attack_line(unit):
+    parts = [str(unit.get('Attack', 0))]
+    parts += [f"+{value} {name}" for name, value in unit.get('Attacks_Parsed', {}).items()
+              if name != 'Base' and value > 0]
+    return ', '.join(parts)
+
+
+def _armor_line(unit):
+    armor = unit.get('Armor_Parsed', {})
+    line = f"{armor.get('Melee', 0)}/{armor.get('Pierce', 0)}"
+    extra = [f"+{v} {k}" for k, v in armor.items() if k not in ('Melee', 'Pierce') and v > 0]
+    return line + (f" ({', '.join(extra)})" if extra else '')
+
+
+def _stats_block(unit):
+    lines = []
+    if unit.get('HP') is not None:
+        lines.append(f"**HP** {unit['HP']}")
+    lines.append(f"**Attack** {_attack_line(unit)}")
+    lines.append(f"**Armor** {_armor_line(unit)}")
+    rng = unit.get('Range') or 0
+    if rng > 0:
+        min_range = unit.get('MinRange') or 0
+        lines.append(f"**Range** {f'{min_range}-' if min_range else ''}{rng}")
+        accuracy = unit.get('AccuracyPercent')
+        if accuracy:
+            lines.append(f"**Accuracy** {accuracy}%")
+    rate = unit.get('ReloadTime')
+    if rate:
+        lines.append(f"**Attack Rate** {rate}s")
+    if unit.get('Speed') is not None:
+        lines.append(f"**Speed** {unit['Speed']}")
+    if unit.get('LineOfSight') is not None:
+        lines.append(f"**Line of Sight** {unit['LineOfSight']}")
+    if unit.get('TrainTime') is not None:
+        lines.append(f"**Train Time** {unit['TrainTime']}s")
+    return '\n'.join(lines)
+
+
+def _join_names(names, limit=900):
+    text = ', '.join(names)
+    return text if len(text) <= limit else text[:limit].rsplit(', ', 1)[0] + ', …'
+
+
+def _availability_text(availability):
+    available, missing = availability['available'], availability['missing']
+    total = availability['total']
+    if not missing:
+        return f"All {total} civilizations"
+    if not available:
+        return "No civilization (scenario/campaign only)"
+    if len(missing) <= len(available):
+        return f"**{len(available)}/{total}** civs. All except:\n{_join_names(missing)}"
+    return f"**{len(available)}/{total}** civs:\n{_join_names(available)}"
+
+
+def _upgrade_line_text(steps, civ):
+    parts = []
+    for index, step in enumerate(steps):
+        name = f"**{step['name']}**" if step['current'] else step['name']
+        if civ and step['available'] is False:
+            name = f"~~{step['name']}~~"
+        detail = ''
+        if index and step.get('cost'):
+            time = f", {step['time']}s" if step.get('time') else ''
+            detail = f" *({cost_str(step['cost'])}{time})*"
+        parts.append(name + detail)
+    return ' → '.join(parts)
+
+
+def unit_embed(unit, prefix='?'):
+    name = unit['name']
+    civ = unit.get('Civ')
+    classification = unit.get('Counter_Info', {}).get('classification', 'Other')
+    icon, color = unit_style(classification)
+    availability = unit.get('Availability')
+
+    title = f"{name}  ·  {civ['name']}" if civ else name
+    if civ and civ.get('civ_type'):
+        color = civ_color(civ['civ_type'])
+    embed = discord.Embed(title=title, color=color)
+
+    lines = []
+    flavour = unit.get('Description_Info', {}).get('description', '')
+    if flavour:
+        lines.append(f"*{flavour}*")
+    where = unit.get('Production') or {}
+    place = '  ·  '.join(p for p in (where.get('building'), where.get('age')) if p)
+    if availability and availability['unique']:
+        owners = ', '.join(availability['available'])
+        kind = f"⭐ Unique unit of the **{owners}**"
+    elif availability and availability['regional']:
+        kind = f"{icon} Regional {classification.lower()} unit"
+    else:
+        kind = f"{icon} {classification} unit" if classification != 'Other' else ''
+    lines.append('  ·  '.join(p for p in (kind, place) if p))
+    embed.description = '\n'.join(l for l in lines if l)
+
+    embed.add_field(name='📊 Stats', value=_stats_block(unit), inline=True)
+    cost = unit.get('Cost')
+    if cost:
+        embed.add_field(name='💰 Cost', value=cost_str(cost), inline=True)
+
+    desc = unit.get('Description_Info', {})
+    if desc.get('strong_vs'):
+        embed.add_field(name='✅ Strong vs', value=_truncate(', '.join(desc['strong_vs'])),
+                        inline=False)
+    if desc.get('weak_vs'):
+        embed.add_field(name='❌ Weak vs', value=_truncate(', '.join(desc['weak_vs'])),
+                        inline=False)
+
+    steps = unit.get('Upgrade_Line') or []
+    if len(steps) > 1:
+        embed.add_field(name='⬆️ Upgrade Line', value=_truncate(_upgrade_line_text(steps, civ)),
+                        inline=False)
+
+    if civ:
+        if civ['available']:
+            status = f"✅ {civ['name']} can train the {name}"
+        else:
+            status = f"❌ {civ['name']} can't train the {name}"
+        techs = civ.get('techs', {})
+        missing = [tech for tech, ok in techs.items() if not ok]
+        if techs:
+            if missing:
+                status += f"\nMissing: {', '.join(f'**{t}**' for t in missing)}"
+            else:
+                status += f"\nHas all {len(techs)} relevant upgrades"
+        embed.add_field(name=f"🏳️ {civ['name']}", value=_truncate(status), inline=False)
+    elif availability and not availability['unique']:
+        embed.add_field(name='🌍 Available to', value=_availability_text(availability),
+                        inline=False)
+
+    lower = name.lower()
+    if civ:
+        embed.set_footer(text=f"{prefix}counter {lower} for counters  ·  "
+                              "civ bonuses that change stats aren't included")
+    else:
+        embed.set_footer(text=f"{prefix}counter {lower}  ·  {prefix}unit {lower} <civ> "
+                              "for one civ's version")
+    return embed
+
+
+def _bonus_range(entry):
+    return f"+{entry['max']}" if entry['min'] == entry['max'] else f"+{entry['min']}–{entry['max']}"
+
+
+def counter_embed(unit, prefix='?'):
+    name = unit['name']
+    classification = unit.get('Counter_Info', {}).get('classification', 'Other')
+    icon, color = unit_style(classification)
+    embed = discord.Embed(title=f"Counters for {name}", color=color)
+    availability = unit.get('Availability')
+    if availability and availability['unique']:
+        embed.description = f"⭐ Unique unit of the **{', '.join(availability['available'])}**"
+    elif classification != 'Other':
+        embed.description = f"{icon} {classification} unit"
+
+    desc = unit.get('Description_Info', {})
+    embed.add_field(
+        name='🛡️ Countered by',
+        value=_truncate(', '.join(desc['weak_vs'])) if desc.get('weak_vs')
+        else "The game description doesn't name counters.",
+        inline=False,
+    )
+
+    sources = unit.get('Bonus_Damage_From') or []
+    generic = [e for e in sources if not e['unique']][:6]
+    unique = [e for e in sources if e['unique']][:6]
+    if generic:
+        embed.add_field(name='📉 Takes bonus damage from',
+                        value='\n'.join(f"**{e['name']}** {_bonus_range(e)}" for e in generic),
+                        inline=True)
+    if unique:
+        embed.add_field(name='⭐ Unique units',
+                        value='\n'.join(f"**{e['name']}** {_bonus_range(e)}" for e in unique),
+                        inline=True)
+
+    if desc.get('strong_vs'):
+        embed.add_field(name='⚔️ Effective against',
+                        value=_truncate(', '.join(desc['strong_vs'])), inline=False)
+    bonuses = [f"{label.removeprefix('vs ')} **+{value}**"
+               for label, value in unit.get('Attacks_Parsed', {}).items()
+               if label != 'Base' and value > 0]
+    if bonuses:
+        embed.add_field(name='📈 Deals bonus damage to', value=_truncate(', '.join(bonuses)),
+                        inline=False)
+
+    embed.set_footer(text="Bonus damage is per hit, after this unit's armor in that class; "
+                          "a range covers the upgrade line")
+    return embed

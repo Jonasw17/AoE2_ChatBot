@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import threading
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -32,6 +33,17 @@ import requests
 log = logging.getLogger(__name__)
 
 EMPTY_DESCRIPTION = {'description': '', 'strong_vs': [], 'weak_vs': [], 'effect': ''}
+AGE_NAMES = {1: 'Dark Age', 2: 'Feudal Age', 3: 'Castle Age', 4: 'Imperial Age'}
+# link_node_type values in the trees that mean "upgrades from this unit"
+UNIT_LINK_TYPES = {'Unit', 'UnitUpgrade', 'UniqueUnit', 'RegionalUnit'}
+
+
+def _is_available(tree_item):
+    return bool(tree_item) and tree_item.get('node_status') != 'NotAvailable'
+
+
+def _clean_tree_name(name):
+    return ' '.join(re.sub(r'<br\s*/?>', ' ', name or '').split())
 
 
 class DataValidationError(ValueError):
@@ -67,6 +79,14 @@ class DataSnapshot:
     indexes: dict = field(default_factory=dict)
     # section -> sorted unique display names
     names: dict = field(default_factory=dict)
+    # section -> {id: display name} (every id, including duplicates of a name)
+    id_names: dict = field(default_factory=dict)
+    # unit id -> {civ: tree item}
+    tree_units: dict = field(default_factory=dict)
+    # civ -> {tech name (lower): tree item}
+    tree_techs: dict = field(default_factory=dict)
+    # unit id -> [unit ids that upgrade from it]
+    unit_children: dict = field(default_factory=dict)
 
     @property
     def is_empty(self):
@@ -141,6 +161,14 @@ class DataManager:
     # because it is too coarse: Scout-line counters Monks while Knight-line is weak to
     # Monks, but both are classified as "Cavalry". The game's own description strings
     # (parsed by parse_description_string) are the authoritative source for counter info.
+    # First matching armor class decides the unit type label (order matters: an Elephant
+    # Archer has both 28 and 5, a Bombard Cannon both 20 and 23).
+    CLASSIFICATION_BY_ARMOR = [
+        (25, 'Monk'), (16, 'Ship'), (20, 'Siege'), (17, 'Siege'), (28, 'Cavalry Archer'),
+        (5, 'Elephant'), (30, 'Camel'), (8, 'Cavalry'), (23, 'Gunpowder'), (15, 'Archer'),
+        (1, 'Infantry'),
+    ]
+
     UNIT_CLASSIFICATIONS = {
         'Infantry':       {},
         'Archer':         {},
@@ -429,6 +457,10 @@ class DataManager:
 
         indexes = {section: self._build_index(main, strings, section)
                    for section in self.SECTIONS}
+        id_names = {section: {entry_id: self._resolve_name(entry, section, strings)
+                              for entry_id, entry in main['data'][section].items()}
+                    for section in self.SECTIONS}
+        tree_units, tree_techs, unit_children = self._index_trees(trees)
         self._record_unknown_classes(main)
         return DataSnapshot(
             main=main,
@@ -439,7 +471,31 @@ class DataManager:
             indexes=indexes,
             names={section: sorted(name for name, _ in index.values())
                    for section, index in indexes.items()},
+            id_names=id_names,
+            tree_units=tree_units,
+            tree_techs=tree_techs,
+            unit_children=unit_children,
         )
+
+    @staticmethod
+    def _index_trees(trees):
+        tree_units = defaultdict(dict)
+        tree_techs = defaultdict(dict)
+        children = defaultdict(set)
+        for civ, tree in trees.items():
+            for item in tree.get('units_techs', []):
+                if item.get('use_type') == 'Unit':
+                    uid = str(item.get('node_id'))
+                    # a unit can appear twice in one tree (e.g. two buildings); keep an
+                    # available entry over an unavailable one
+                    if civ not in tree_units[uid] or not _is_available(tree_units[uid][civ]):
+                        tree_units[uid][civ] = item
+                    if item.get('link_node_type') in UNIT_LINK_TYPES and item.get('link_id') is not None:
+                        children[str(item['link_id'])].add(uid)
+                elif item.get('use_type') == 'Tech':
+                    tree_techs[civ][_clean_tree_name(item.get('name')).lower()] = item
+        return (dict(tree_units), dict(tree_techs),
+                {parent: sorted(kids) for parent, kids in children.items()})
 
     def _swap_staging_into_place(self):
         current, old = self.current_dir, self.old_dir
@@ -687,6 +743,11 @@ class DataManager:
         units whose internal_name does not match (e.g. stored as an abbreviation
         or numeric key) are still classified correctly.
         """
+        classes = {a.get('Class') for a in unit_data.get('Armours') or [] if isinstance(a, dict)}
+        for armor_class, label in self.CLASSIFICATION_BY_ARMOR:
+            if armor_class in classes:
+                return label
+
         unit_type = unit_data.get('internal_name', '').upper()
         # Combine both so either one can produce a match
         search = unit_type + ' ' + display_name.upper()
@@ -916,6 +977,7 @@ class DataManager:
 
         # Counter info parsed directly from the official description string
         unit_data['Description_Info'] = self._describe(unit_data)
+        unit_data['Unit_Id'] = self._snapshot.indexes['Unit'][resolved_name.lower()][1]
 
         return {'name': resolved_name, **unit_data}
 
@@ -974,6 +1036,165 @@ class DataManager:
             if query_lower in key
         ]
         return sorted(results, key=lambda b: b['name'])
+
+    # ------------------------------------------------------------------
+    # Tech tree queries (availability, production, upgrade lines, counters)
+    # ------------------------------------------------------------------
+
+    def _unit_nodes(self, unit_id):
+        return self._snapshot.tree_units.get(str(unit_id), {})
+
+    def _civ_key(self, civ):
+        """Exact civ name as used in the trees, or None."""
+        if not civ:
+            return None
+        key = _normalize_key(civ)
+        return next((name for name in self._snapshot.trees if _normalize_key(name) == key), None)
+
+    def get_unit_availability(self, unit_id):
+        """Which civs can train a unit. None if the unit isn't in any tech tree."""
+        nodes = self._unit_nodes(unit_id)
+        if not nodes:
+            return None
+        civs = sorted(self._snapshot.trees)
+        available = [civ for civ in civs if _is_available(nodes.get(civ))]
+        kinds = {item.get('node_type') for item in nodes.values() if _is_available(item)}
+        return {
+            'available': available,
+            'missing': [civ for civ in civs if civ not in available],
+            'total': len(civs),
+            'unique': 'UniqueUnit' in kinds,
+            'regional': 'RegionalUnit' in kinds,
+        }
+
+    def get_unit_production(self, unit_id, civ=None):
+        """{'building', 'age', 'age_id'}: where/when the unit is trained (most common across
+        civs, or for one civ)."""
+        nodes = self._unit_nodes(unit_id)
+        civ = self._civ_key(civ)
+        items = [nodes[civ]] if civ in nodes else [i for i in nodes.values() if _is_available(i)]
+        if not items:
+            return None
+        (building_id, age_id), _ = Counter(
+            (item.get('building_id'), item.get('age_id')) for item in items).most_common(1)[0]
+        return {
+            'building': self._snapshot.id_names.get('Building', {}).get(str(building_id), ''),
+            'age': AGE_NAMES.get(age_id, ''),
+            'age_id': age_id,
+        }
+
+    def get_upgrade_line(self, unit_id, civ=None):
+        """The unit's upgrade line, base unit first. Each step has name, cost and research
+        time of the upgrade, whether it's the requested unit, and (with civ) availability."""
+        snapshot = self._snapshot
+        nodes_by_unit = snapshot.tree_units
+        unit_id = str(unit_id)
+        if unit_id not in nodes_by_unit:
+            return []
+        civ = self._civ_key(civ)
+
+        def node(uid):
+            items = nodes_by_unit.get(uid, {})
+            return items.get(civ) if civ in items else next(iter(items.values()), None)
+
+        chain, seen = [unit_id], {unit_id}
+        item = node(unit_id)
+        while item and item.get('link_node_type') in UNIT_LINK_TYPES:
+            parent = str(item.get('link_id'))
+            if parent in seen or parent not in nodes_by_unit:
+                break
+            chain.insert(0, parent)
+            seen.add(parent)
+            item = node(parent)
+
+        current = unit_id
+        while True:
+            children = [c for c in snapshot.unit_children.get(current, []) if c not in seen]
+            if not children:
+                break
+            # this civ's branch if it has one, otherwise the branch most civs get
+            children.sort(key=lambda c: (
+                not _is_available(nodes_by_unit[c].get(civ)) if civ else False,
+                -sum(map(_is_available, nodes_by_unit[c].values()))))
+            current = children[0]
+            chain.append(current)
+            seen.add(current)
+
+        upgrades = snapshot.main.get('data', {}).get('unit_upgrades', {})
+        unit_names = snapshot.id_names.get('Unit', {})
+        steps = []
+        for index, uid in enumerate(chain):
+            upgrade = upgrades.get(uid, {}) if index else {}
+            steps.append({
+                'id': uid,
+                'name': unit_names.get(uid) or (node(uid) or {}).get('name', uid),
+                'cost': upgrade.get('Cost'),
+                'time': upgrade.get('ResearchTime'),
+                'current': uid == unit_id,
+                'available': _is_available(nodes_by_unit[uid].get(civ)) if civ else None,
+            })
+        return steps
+
+    def _line_root(self, unit_id):
+        line = self.get_upgrade_line(unit_id)
+        return line[0]['id'] if line else str(unit_id)
+
+    def get_bonus_damage_sources(self, unit_name):
+        """Trainable units that deal bonus damage to this unit, grouped by upgrade line.
+
+        Bonus per attacker = sum over its attack classes the target has armor in of
+        max(0, attack - target armor in that class). Returns a list of dicts sorted by the
+        largest bonus: {'name', 'min', 'max', 'members', 'unique'}.
+        """
+        snapshot = self._snapshot
+        target_name, target = self._lookup('Unit', unit_name)
+        if target is None:
+            return []
+        target_id = snapshot.indexes['Unit'][target_name.lower()][1]
+        armor = {a['Class']: a.get('Amount', 0) for a in target.get('Armours') or []
+                 if isinstance(a, dict) and a.get('Class') not in self.HIDDEN_CLASSES}
+        units = snapshot.main['data']['Unit']
+        target_root = self._line_root(target_id)
+
+        lines = {}
+        for name, uid in snapshot.indexes['Unit'].values():
+            if not any(map(_is_available, self._unit_nodes(uid).values())):
+                continue
+            root = self._line_root(uid)
+            if root == target_root:
+                continue
+            bonus = sum(max(0, attack.get('Amount', 0) - armor[attack['Class']])
+                        for attack in units[uid].get('Attacks') or []
+                        if isinstance(attack, dict) and attack.get('Class') in armor)
+            if bonus <= 0:
+                continue
+            entry = lines.setdefault(root, {'root': snapshot.id_names['Unit'].get(root, name),
+                                            'min': bonus, 'max': bonus, 'members': [],
+                                            'unique': True})
+            entry['min'], entry['max'] = min(entry['min'], bonus), max(entry['max'], bonus)
+            entry['members'].append(name)
+            entry['unique'] &= bool((self.get_unit_availability(uid) or {}).get('unique'))
+
+        for root, entry in lines.items():
+            order = {step['name']: i for i, step in enumerate(self.get_upgrade_line(root))}
+            entry['members'].sort(key=lambda n: order.get(n, len(order)))
+            # 'Spearman line' when the line's base unit itself qualifies; otherwise name the
+            # members (the Savar is in the Knight line, but Knights get no bonus vs archers)
+            if entry['root'] in entry['members']:
+                entry['name'] = entry['root'] + (' line' if len(entry['members']) > 1 else '')
+            else:
+                entry['name'] = ' / '.join(entry['members'])
+        return sorted(lines.values(), key=lambda e: (-e['max'], e['name']))
+
+    def get_civ_tech_status(self, civ, tech_names):
+        """{tech name: True/False/None} for one civ (None if the tech isn't in its tree)."""
+        civ = self._civ_key(civ)
+        techs = self._snapshot.tree_techs.get(civ, {})
+        status = {}
+        for name in tech_names:
+            item = techs.get(name.lower())
+            status[name] = _is_available(item) if item else None
+        return status
 
     def get_data_info(self):
         """Get information about loaded data"""

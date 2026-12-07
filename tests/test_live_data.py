@@ -112,3 +112,29 @@ def test_civ_embeds_render_for_every_civ(live_retriever):
         assert all(t.lower() in CIV_TYPE_STYLE for _, t, _ in _style_parts(civ['civ_type'])), name
         ages = unique_tech_ages(civ['tech_tree'])
         assert [_tech_age(ages, split_name_detail(t)[0]) for t in civ['unique_techs']] == [3, 4], name
+
+
+def test_tech_tree_queries(live_dm):
+    uid = lambda name: live_dm.get_unit_data(name)['Unit_Id']  # noqa: E731
+    line = [step['name'] for step in live_dm.get_upgrade_line(uid('Crossbowman'))]
+    assert line[:3] == ['Archer', 'Crossbowman', 'Arbalester']
+    assert live_dm.get_upgrade_line(uid('Crossbowman'))[1]['cost']
+
+    archer = live_dm.get_unit_availability(uid('Archer'))
+    assert len(archer['available']) > 40 and not archer['unique']
+    mangudai = live_dm.get_unit_availability(uid('Mangudai'))
+    assert mangudai['unique'] and mangudai['available'] == ['Mongols']
+
+    production = live_dm.get_unit_production(uid('Archer'))
+    assert production['building'] == 'Archery Range' and production['age'] == 'Feudal Age'
+
+    sources = {e['name'] for e in live_dm.get_bonus_damage_sources('Knight')}
+    assert 'Spearman line' in sources
+
+
+def test_unit_types_come_from_armor_classes(live_dm):
+    expected = {'Archer': 'Archer', 'Knight': 'Cavalry', 'Mangudai': 'Cavalry Archer',
+                'Monk': 'Monk', 'Trebuchet': 'Siege', 'Galley': 'Ship', 'Spearman': 'Infantry',
+                'Camel Rider': 'Camel'}
+    for name, label in expected.items():
+        assert live_dm.get_unit_data(name)['Counter_Info']['classification'] == label, name

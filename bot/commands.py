@@ -14,7 +14,7 @@ import requests
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot.formatting import civ_embed
+from bot.formatting import civ_embed, counter_embed, unit_embed
 from bot.help import build_overview_embed
 from config import Config
 from manager.retriever import DataRetriever
@@ -39,52 +39,6 @@ def _cost_str(cost):
             parts.append(f"{cost['Stone']}S")
         return ", ".join(parts) if parts else "0"
     return str(cost)
-
-
-def _armor_str(armor_dict):
-    """Format armor dictionary into readable string."""
-    if not isinstance(armor_dict, dict):
-        return str(armor_dict)
-
-    melee = armor_dict.get('Melee', 0)
-    pierce = armor_dict.get('Pierce', 0)
-
-    # Start with base armor
-    result = f"{melee}/{pierce}"
-
-    # Add bonus armor classes if any
-    bonus_armors = []
-    for key, value in armor_dict.items():
-        if key not in ['Melee', 'Pierce'] and value > 0:
-            bonus_armors.append(f"+{value} {key}")
-
-    if bonus_armors:
-        result += " (" + ", ".join(bonus_armors) + ")"
-
-    return result
-
-
-def _attack_str(attacks_dict, base_attack=None):
-    """Format attack dictionary into readable string."""
-    if not isinstance(attacks_dict, dict):
-        if base_attack:
-            return str(base_attack)
-        return str(attacks_dict)
-
-    parts = []
-
-    # Base attack first
-    if base_attack:
-        parts.append(str(base_attack))
-    elif 'Base' in attacks_dict:
-        parts.append(str(attacks_dict['Base']))
-
-    # Add bonus attacks
-    for key, value in attacks_dict.items():
-        if key != 'Base' and value > 0:
-            parts.append(f"+{value} {key}")
-
-    return ", ".join(parts) if parts else "0"
 
 
 def _date(iso_string, style='D'):
@@ -295,138 +249,19 @@ class AoE2Commands(commands.Cog):
     # --------------------------------------------------------
 
     @commands.hybrid_command(name="unit")
-    @app_commands.describe(unit_name="Unit name, e.g. Knight or skirms")
+    @app_commands.describe(unit_name="Unit, optionally followed by a civ, e.g. arbalester britons")
     @app_commands.autocomplete(unit_name=unit_autocomplete)
     async def unit_info(self, ctx, *, unit_name: str):
-        """Get detailed unit stats. Usage: ?unit Archer"""
+        """Unit stats, upgrade line and which civs get it.  Usage: ?unit Arbalester Britons"""
         try:
-            unit = self.retriever.get_unit_info(unit_name)
+            unit = self.retriever.get_unit_report(unit_name)
             if not unit:
                 await ctx.send(
                     f"Could not find unit: {unit_name}\n"
                     f"Use `?units` to browse all units."
                 )
                 return
-
-            embed = discord.Embed(
-                title=unit["name"],
-                color=discord.Color.red()
-            )
-
-            # Build description line: prefer the game's own flavour text.
-            # Fall back to the armor-class classification if it is not available.
-            desc_info    = unit.get('Description_Info', {})
-            counter_info = unit.get('Counter_Info', {})
-            classification = counter_info.get('classification', '')
-
-            flavour = desc_info.get('description', '')
-            if flavour:
-                embed.description = f"*{flavour}*"
-            elif classification and classification != 'Other':
-                embed.description = f"*{classification} Unit*"
-
-            # === STATS SECTION ===
-            stats_lines = []
-
-            hp = unit.get("HP")
-            if hp is not None:
-                stats_lines.append(f"**HP:** {hp}")
-
-            base_attack = unit.get("Attack")
-            attacks_parsed = unit.get("Attacks_Parsed", {})
-            if base_attack is not None or attacks_parsed:
-                stats_lines.append(f"**Attack:** {_attack_str(attacks_parsed, base_attack)}")
-
-            armor_parsed = unit.get("Armor_Parsed", {})
-            if armor_parsed:
-                stats_lines.append(f"**Armor:** {_armor_str(armor_parsed)}")
-
-            rng = unit.get("Range")
-            if rng is not None and rng > 0:
-                stats_lines.append(f"**Range:** {rng}")
-
-            los = unit.get("LineOfSight") or unit.get("LOS")
-            if los is not None:
-                stats_lines.append(f"**Line of Sight:** {los}")
-
-            speed = unit.get("Speed")
-            if speed is not None:
-                stats_lines.append(f"**Speed:** {speed}")
-
-            rate = unit.get("ReloadTime") or unit.get("AttackRate") or unit.get("Rate of Fire")
-            if rate is not None:
-                stats_lines.append(f"**Attack Rate:** {rate}s")
-
-            train_time = unit.get("TrainTime")
-            if train_time is not None:
-                stats_lines.append(f"**Train Time:** {train_time}s")
-
-            if stats_lines:
-                embed.add_field(
-                    name="Stats",
-                    value="\n".join(stats_lines),
-                    inline=False
-                )
-
-            # === COST ===
-            cost = unit.get("Cost")
-            if cost:
-                embed.add_field(name="Cost", value=_cost_str(cost), inline=True)
-
-            # === COUNTERS SECTION ===
-            # Only data sourced from the game's own description strings, plus the
-            # bonus damage classes from the unit's actual attack data.
-            strong_vs  = desc_info.get('strong_vs', [])
-            weak_vs    = desc_info.get('weak_vs', [])
-            bonus_dmg  = counter_info.get('bonus_damage_vs', [])
-
-            if strong_vs:
-                embed.add_field(
-                    name="Strong Against",
-                    value=_truncate(", ".join(strong_vs)),
-                    inline=False
-                )
-            elif bonus_dmg:
-                embed.add_field(
-                    name="Bonus Damage vs",
-                    value=_truncate(", ".join(bonus_dmg)),
-                    inline=False
-                )
-
-            if weak_vs:
-                embed.add_field(
-                    name="Weak Against",
-                    value=_truncate(", ".join(weak_vs)),
-                    inline=False
-                )
-
-            # === ATTACK BREAKDOWN (if complex) ===
-            if attacks_parsed and len(attacks_parsed) > 2:
-                attack_details = [f"{atk_type}: {dmg}"
-                                  for atk_type, dmg in attacks_parsed.items() if dmg > 0]
-                if attack_details:
-                    embed.add_field(
-                        name="Attack Breakdown",
-                        value=_truncate("\n".join(attack_details)),
-                        inline=True
-                    )
-
-            # === ARMOR BREAKDOWN (if complex) ===
-            if armor_parsed and len(armor_parsed) > 2:
-                armor_details = [f"{armor_type}: {value}"
-                                 for armor_type, value in armor_parsed.items() if value > 0]
-                if armor_details:
-                    embed.add_field(
-                        name="Armor Breakdown",
-                        value=_truncate("\n".join(armor_details)),
-                        inline=True
-                    )
-
-            if not embed.fields:
-                embed.description = "Detailed stats not available for this unit."
-
-            embed.set_footer(text="Data from aoe2techtree.net | Use ?units to see all units")
-            await ctx.send(embed=embed)
+            await ctx.send(embed=unit_embed(unit, Config.COMMAND_PREFIX))
 
         except Exception as e:
             log.exception("Error in unit_info")
@@ -470,52 +305,14 @@ class AoE2Commands(commands.Cog):
     async def counter_info(self, ctx, *, unit_name: str):
         """Find what counters a specific unit.  Usage: ?counter Knight"""
         try:
-            unit = self.retriever.get_unit_info(unit_name)
+            unit = self.retriever.get_counter_report(unit_name)
             if not unit:
                 await ctx.send(
                     f"Could not find unit: {unit_name}\n"
                     f"Use `?units` to browse all units."
                 )
                 return
-
-            desc_info    = unit.get('Description_Info', {})
-            counter_info = unit.get('Counter_Info', {})
-
-            embed = discord.Embed(
-                title=f"Counters for {unit['name']}",
-                color=discord.Color.orange()
-            )
-
-            classification = counter_info.get('classification', 'Other')
-            if classification != 'Other':
-                embed.description = f"*{classification} Unit*"
-
-            weak_vs   = desc_info.get('weak_vs', [])
-            strong_vs = desc_info.get('strong_vs', [])
-            bonus_dmg = counter_info.get('bonus_damage_vs', [])
-
-            embed.add_field(
-                name="Countered By",
-                value=_truncate(", ".join(weak_vs)) if weak_vs
-                else "No counter data in game description. Use `?unit` for full stats.",
-                inline=False
-            )
-
-            if strong_vs:
-                embed.add_field(
-                    name="Effective Against",
-                    value=_truncate(", ".join(strong_vs)),
-                    inline=False
-                )
-            if bonus_dmg:
-                embed.add_field(
-                    name="Bonus Damage vs",
-                    value=_truncate(", ".join(bonus_dmg)),
-                    inline=False
-                )
-
-            embed.set_footer(text="Use ?unit for full stats | Counter data from game descriptions")
-            await ctx.send(embed=embed)
+            await ctx.send(embed=counter_embed(unit, Config.COMMAND_PREFIX))
 
         except Exception as e:
             log.exception("Error in counter_info")

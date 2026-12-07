@@ -5,8 +5,10 @@ A Discord bot that provides information about AoE2 DE civilizations, units, tech
 ## Features
 
 - Civilization information (bonuses, team bonus, unique units, unique techs)
-- Unit statistics (cost, HP, attack with bonus damage, armor, range, speed)
-- Unit counters, straight from the game's own "Strong vs. / Weak vs." text
+- Unit statistics (cost, HP, attack with bonus damage, armor, range, accuracy, speed)
+- Where a unit is trained, its upgrade line with upgrade costs, and which civs get it
+- Civ-specific unit lookups: `?unit arbalester britons` shows whether Britons get it and which upgrades they miss
+- Unit counters from the game's own "Strong vs. / Weak vs." text, plus every unit that deals bonus damage to it
 - Technology and building information
 - Compare two civilizations
 - Prefix commands (`?civ Britons`) **and** slash commands (`/civ`) with autocomplete
@@ -76,8 +78,9 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
 ### Units
 
 - `?units` - List all units
-- `?unit <name>` - Unit statistics, e.g. `?unit Knight`, `?unit skirms`, `?unit e skirm`
-- `?counter <unit>` - What counters a unit, e.g. `?counter Knight`
+- `?unit <name> [civ]` - Unit stats, upgrade line and availability, e.g. `?unit Knight`, `?unit skirms`
+  - Add a civ for that civ's version: `?unit arbalester britons`, `?unit paladin brits`
+- `?counter <unit>` - What counters a unit, including which units deal bonus damage to it, e.g. `?counter Knight`
 
 ### Technologies and Buildings
 

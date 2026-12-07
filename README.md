@@ -128,7 +128,29 @@ pytest -m "not network"   # offline tests only
 
 ## Deployment
 
-### Running on Raspberry Pi / Linux
+### Docker with automatic deploys (recommended)
+
+On the server:
+
+```bash
+git clone https://github.com/Jonasw17/AoE2_ChatBot.git
+cd AoE2_ChatBot
+cp .env.example .env && nano .env     # add DISCORD_TOKEN
+./deploy.sh --force                   # build and start the container
+```
+
+Then let the server pick up new commits on its own. `crontab -e` and add:
+
+```
+*/5 * * * * /path/to/AoE2_ChatBot/deploy.sh >> /path/to/AoE2_ChatBot/deploy.log 2>&1
+```
+
+Every 5 minutes `deploy.sh` runs `git fetch`; when `main` has new commits it pulls them and runs
+`docker compose up -d --build`. Otherwise it does nothing. So the workflow is: push from your
+desktop, and the server updates itself. Game data updates don't need a deploy; the bot fetches
+them itself. Logs: `docker logs -f aoe2bot`, deploy history: `deploy.log`.
+
+### Running on Raspberry Pi / Linux without Docker
 
 ```bash
 sudo apt update

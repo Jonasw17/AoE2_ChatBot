@@ -1,0 +1,18 @@
+services:
+  discord-bot:
+    build: .
+    container_name: aoe2bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # Downloaded game data survives rebuilds; the code comes from the image
+      - ./data:/app/data
+    # discord.py shuts down cleanly on SIGINT; on the default SIGTERM it gets
+    # killed after 10 seconds (exit code 137)
+    stop_signal: SIGINT
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

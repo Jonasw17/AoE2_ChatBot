@@ -1,0 +1,10 @@
+.git
+.github
+.idea
+.env
+data/
+tests/
+**/__pycache__
+*.log
+venv/
+.venv/

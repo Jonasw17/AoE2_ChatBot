@@ -99,3 +99,16 @@ def test_techs_and_buildings_resolve(live_dm):
 def test_refresh_is_a_no_op_when_current(live_dm):
     result = live_dm.refresh()
     assert not result.downloaded
+
+
+def test_civ_embeds_render_for_every_civ(live_retriever):
+    from bot.formatting import (CIV_TYPE_STYLE, _style_parts, _tech_age, civ_embed,
+                                split_name_detail, unique_tech_ages)
+    for name in live_retriever.get_all_civs():
+        civ = live_retriever.get_civ_info(name)
+        embed = civ_embed(civ)
+        assert len(embed) <= 6000 and all(len(f.value) <= 1024 for f in embed.fields), name
+        # every civ type has an icon/color, and unique techs are Castle then Imperial
+        assert all(t.lower() in CIV_TYPE_STYLE for _, t, _ in _style_parts(civ['civ_type'])), name
+        ages = unique_tech_ages(civ['tech_tree'])
+        assert [_tech_age(ages, split_name_detail(t)[0]) for t in civ['unique_techs']] == [3, 4], name

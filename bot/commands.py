@@ -14,6 +14,7 @@ import requests
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from bot.formatting import civ_embed
 from bot.help import build_overview_embed
 from config import Config
 from manager.retriever import DataRetriever
@@ -255,36 +256,7 @@ class AoE2Commands(commands.Cog):
                     f"Use `?civs` to see all available civs."
                 )
                 return
-
-            embed = discord.Embed(title=civ["name"], color=discord.Color.gold())
-
-            civ_type = civ.get('civ_type', '')
-            if civ_type:
-                embed.description = civ_type
-
-            bonuses = civ.get("bonuses", [])
-            if bonuses:
-                bonus_text = "\n".join(f"• {b}" for b in bonuses)
-                embed.add_field(
-                    name="Civilization Bonuses",
-                    value=_truncate(bonus_text),
-                    inline=False,
-                )
-
-            tb = civ.get("team_bonus", "")
-            if tb:
-                embed.add_field(name="Team Bonus", value=_truncate(tb), inline=False)
-
-            uu = civ.get("unique_units", [])
-            if uu:
-                embed.add_field(name="Unique Units", value=_truncate(", ".join(uu)), inline=True)
-
-            ut = civ.get("unique_techs", [])
-            if ut:
-                embed.add_field(name="Unique Techs", value=_truncate(", ".join(ut)), inline=True)
-
-            embed.set_footer(text="Use ?compare <civ1> <civ2> to compare")
-            await ctx.send(embed=embed)
+            await ctx.send(embed=civ_embed(civ, Config.COMMAND_PREFIX))
 
         except Exception as e:
             log.exception("Error in civ_info")
@@ -761,32 +733,11 @@ class AoE2Commands(commands.Cog):
                 return
 
             c1, c2 = comp["civ1"], comp["civ2"]
-            embed = discord.Embed(
-                title=f"{c1['name']} vs {c2['name']}",
-                color=discord.Color.orange(),
+            await ctx.send(
+                content=f"## {c1['name']}  vs  {c2['name']}",
+                embeds=[civ_embed(c1, Config.COMMAND_PREFIX, compact=True),
+                        civ_embed(c2, Config.COMMAND_PREFIX, compact=True)],
             )
-
-            def bonus_block(civ_data):
-                lines = [f"• {b}" for b in civ_data.get("bonuses", [])[:5]]
-
-                tb = civ_data.get("team_bonus", "")
-                if tb:
-                    lines.append(f"**Team:** {tb}")
-
-                uu = civ_data.get("unique_units", [])
-                if uu:
-                    lines.append(f"**Units:** {', '.join(uu)}")
-
-                ut = civ_data.get("unique_techs", [])
-                if ut:
-                    lines.append(f"**Techs:** {', '.join(ut)}")
-
-                return _truncate("\n".join(lines)) or "No data"
-
-            embed.add_field(name=c1["name"], value=bonus_block(c1), inline=True)
-            embed.add_field(name=c2["name"], value=bonus_block(c2), inline=True)
-            embed.set_footer(text="Use ?civ <name> for full details")
-            await ctx.send(embed=embed)
 
         except Exception as e:
             log.exception("Error in compare_civs")

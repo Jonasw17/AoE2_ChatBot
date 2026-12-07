@@ -14,6 +14,7 @@ import requests
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from bot.help import build_overview_embed
 from config import Config
 from manager.retriever import DataRetriever
 
@@ -924,60 +925,7 @@ class AoE2Commands(commands.Cog):
     @commands.hybrid_command(name="commands")
     async def list_commands(self, ctx):
         """Show all AoE2 bot commands.  Usage: ?commands"""
-        p = Config.COMMAND_PREFIX
-        embed = discord.Embed(
-            title="AoE2 Bot Commands",
-            description=f"Use the `{p}` prefix or slash commands (`/civ`, `/unit`, ...) "
-                        f"with autocomplete.",
-            color=discord.Color.blurple()
-        )
-
-        embed.add_field(
-            name="Civilizations",
-            value=(
-                f"`{p}civs` - List all civilizations\n"
-                f"`{p}civ <name>` - Details & bonuses for a civ\n"
-                f"`{p}compare <civ1> <civ2>` - Side-by-side comparison"
-            ),
-            inline=False
-        )
-        embed.add_field(
-            name="Units",
-            value=(
-                f"`{p}units` - List all units\n"
-                f"`{p}unit <name>` - Stats, cost, counters (shorthand works: skirms, hca, xbow)\n"
-                f"`{p}counter <name>` - What counters this unit"
-            ),
-            inline=False
-        )
-        embed.add_field(
-            name="Technologies",
-            value=(
-                f"`{p}techs` - List all technologies\n"
-                f"`{p}tech <name>` - Cost, research time, effect"
-            ),
-            inline=False
-        )
-        embed.add_field(
-            name="Buildings",
-            value=(
-                f"`{p}buildings` - List all buildings\n"
-                f"`{p}building <name>` - HP, armor, cost, description"
-            ),
-            inline=False
-        )
-        embed.add_field(
-            name="Data & Admin",
-            value=(
-                f"`{p}patch` - Which game patch the data is from\n"
-                f"`{p}datainfo` - Data version and statistics\n"
-                f"`{p}checkupdates` - Check GitHub for new data now\n"
-                f"`{p}updatedata` - Force a full re-download (admin only)"
-            ),
-            inline=False
-        )
-        embed.set_footer(text=f"Data from {DATA_SOURCE_URL} | updates automatically")
-        await ctx.send(embed=embed)
+        await ctx.send(embed=build_overview_embed(self.bot, Config.COMMAND_PREFIX))
 
 
 async def setup(bot):

@@ -3,11 +3,12 @@ Diagnostic script to check the data.json structure
 Run this in your project directory to see what's actually downloaded
 """
 import json
+import sys
 from pathlib import Path
 
 def check_data_json():
     """Check the cached data.json file"""
-    data_file = Path("data/data.json")
+    data_file = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/current/data.json")
 
     print("=" * 60)
     print("Data.json Diagnostic Check")

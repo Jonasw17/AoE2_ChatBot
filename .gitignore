@@ -28,7 +28,8 @@ ENV/
 # Environment Variables
 .env
 
-# Database
+# Downloaded game data cache
+data/
 
 # IDE
 .vscode/

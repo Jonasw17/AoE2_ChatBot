@@ -4,8 +4,9 @@ echo Age of Empires 2 Discord Bot
 echo ================================================
 echo.
 
+cd /d "%~dp0"
 echo Starting bot...
-python discord_bot.py
+python run.py
 
 echo.
 echo Bot has stopped.

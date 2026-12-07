@@ -1,171 +1,143 @@
 # Age of Empires 2: Definitive Edition Discord Bot
 
-A Discord bot that provides information about AoE2 DE civilizations, units, technologies, and more. Data is sourced directly from the [aoe2techtree.net GitHub repository](https://github.com/SiegeEngineers/aoe2techtree).
+A Discord bot that provides information about AoE2 DE civilizations, units, technologies, and more. Data is sourced directly from the [aoe2techtree.net GitHub repository](https://github.com/SiegeEngineers/aoe2techtree), and the bot keeps itself up to date after every game patch.
 
 ## Features
 
-- Get civilization information (bonuses, unique units, unique techs)
-- View unit statistics (cost, HP, attack, armor, etc.)
-- Find unit counters
+- Civilization information (bonuses, team bonus, unique units, unique techs)
+- Unit statistics (cost, HP, attack with bonus damage, armor, range, speed)
+- Unit counters, straight from the game's own "Strong vs. / Weak vs." text
+- Technology and building information
 - Compare two civilizations
-- List all civilizations and units
-- Automatic data updates from GitHub
-- Fuzzy name matching (handles typos)
-- Optional LLM integration for natural language queries
-- Lightweight - uses JSON files instead of a database
+- Prefix commands (`?civ Britons`) **and** slash commands (`/civ`) with autocomplete
+- Typo-tolerant name matching plus community shorthand (`skirms`, `hca`, `xbow`, `brits`, `tc`)
+- Automatic data updates: new patches are picked up within an hour, with an optional announcement
+- Lightweight - uses JSON files instead of a database, no paid APIs
 
 ## Quick Start
 
 ### 1. Prerequisites
 
-- Python 3.8 or higher
+- Python 3.9 or higher
 - A Discord bot token ([Get one here](https://discord.com/developers/applications))
-- (Optional) Groq API key for LLM features
 
 ### 2. Installation
 
 ```bash
-# Clone or download the project
-cd aoe2_bot
+cd AoE2_ChatBot
 
 # Install dependencies
 pip install -r requirements.txt
 
-# Copy the example env file
-cp .env.example .env
-
-# Edit .env and add your Discord token
-# On Windows: notepad .env
-# On Linux/Mac: nano .env
+# Copy the example env file and add your Discord token
+cp .env.example .env      # Windows: copy .env.example .env
 ```
 
 ### 3. Configuration
 
-Edit the `.env` file and set your Discord bot token:
+Edit `.env` and set your Discord bot token:
 
 ```
 DISCORD_TOKEN=your_discord_bot_token_here
 ```
 
 Optional settings:
-- `COMMAND_PREFIX` - Bot command prefix (default: `?`)
-- `DATA_CACHE_HOURS` - How long to cache data before re-downloading (default: 24 hours)
-- `FUZZY_MATCH_THRESHOLD` - How strict name matching is, 0-100 (default: 80)
-- `GROQ_API_KEY` - For natural language query support (optional)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `COMMAND_PREFIX` | `?` | Prefix for text commands |
+| `BOT_ADMIN_IDS` | | Comma-separated user IDs allowed to run admin commands (server admins always can) |
+| `UPDATE_CHECK_MINUTES` | `60` | How often to check aoe2techtree for new data (minimum 5) |
+| `UPDATE_CHANNEL_ID` | | Channel where the bot announces new patches |
+| `GITHUB_TOKEN` | | Optional; raises the GitHub API limit. Not needed for normal use |
+| `DEV_GUILD_ID` | | Server ID to sync slash commands to instantly while developing |
+| `DATA_CACHE_DIR` | `data` | Where downloaded data is stored |
+| `FUZZY_MATCH_THRESHOLD` | `80` | How strict name matching is, 0-100 |
 
 ### 4. Running the Bot
 
 ```bash
-# Run the bot
-python discord_bot.py
+python run.py
+# or on Windows: double-click run_bot.bat
 ```
 
-The bot will:
-1. Download the latest AoE2 data from GitHub
-2. Cache it locally in the `data/` folder
-3. Connect to Discord and be ready to use
+On first start the bot downloads the latest data (about 5 seconds), then connects to Discord and registers its slash commands.
 
 ## Commands
 
-### Basic Commands
+All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`).
 
-- `?help` - Show all available commands
-- `?ping` - Check bot latency
-- `?info` - Show bot information
-- `?datainfo` - Show loaded data statistics
+### Civilizations
 
-### Civilization Commands
-
-- `?civ <name>` - Get civilization info
-  - Example: `?civ Britons`
-  - Example: `?civ mongols`
-  
 - `?civs` - List all civilizations
+- `?civ <name>` - Civilization info, e.g. `?civ Britons`, `?civ brits`
+- `?compare <civ1> <civ2>` - Compare two civilizations, e.g. `?compare Britons Franks`
 
-- `?compare <civ1> <civ2>` - Compare two civilizations
-  - Example: `?compare Britons Franks`
+### Units
 
-### Unit Commands
-
-- `?unit <name>` - Get unit statistics
-  - Example: `?unit Knight`
-  - Example: `?unit longbowman`
-  
 - `?units` - List all units
+- `?unit <name>` - Unit statistics, e.g. `?unit Knight`, `?unit skirms`, `?unit e skirm`
+- `?counter <unit>` - What counters a unit, e.g. `?counter Knight`
 
-- `?counter <unit>` - Get counter information
-  - Example: `?counter Knight`
+### Technologies and Buildings
 
-### Admin Commands
+- `?techs` / `?tech <name>` - e.g. `?tech Ballistics`, `?tech bl`
+- `?buildings` / `?building <name>` - e.g. `?building Castle`, `?building tc`
 
-- `?update` - Force update data from GitHub (admin only)
+### Data
 
-### Natural Language (if LLM enabled)
+- `?patch` - Which game patch the data is from, with a link to the official patch notes
+- `?datainfo` - Data version, counts, and when it was last downloaded/checked
+- `?checkupdates` - Check GitHub for new data now (downloads it if there is any)
+- `?updatedata` - Force a full re-download (admin only)
 
-- `?aoe2 <question>` - Ask any question
-  - Example: `?aoe2 What are the Britons bonuses?`
-  - Example: `?aoe2 How much does a knight cost?`
+### Other
 
-## How It Works
+- `?help`, `?commands`, `?ping`, `?info`
 
-### Data Management
+## How It Stays Up to Date
 
-The bot downloads JSON files from the aoe2techtree GitHub repository:
-- `data.json` - Civilization data
-- `units.json` - Unit statistics
-- `techs.json` - Technologies
-- `buildings.json` - Building data
-- `strings.json` - Localized strings
+When a game patch comes out, the aoe2techtree maintainers update their data (usually within a few days). The bot follows that automatically:
 
-Data is cached locally and automatically refreshed based on `DATA_CACHE_HOURS`.
+1. Every `UPDATE_CHECK_MINUTES` (default 60) the bot makes **one** GitHub API request to get the latest commit that touched aoe2techtree's `data/` folder.
+2. If that commit differs from the one the bot has, it downloads `data.json`, `strings.json` and every civilization's tech tree **pinned to that exact commit**, so all files belong together.
+3. The download goes to a staging folder and is validated first. Only a complete, valid download replaces the current data, so a failed or broken update never takes the bot down.
+4. The new data is swapped in while the bot keeps running; no restart is needed.
+5. If `UPDATE_CHANNEL_ID` is set, the bot posts the new patch, a link to the official patch notes, new civilizations, and what changed.
 
-### Fuzzy Matching
+A daily GitHub Actions job (`.github/workflows/upstream-data.yml`) runs the test suite against the latest upstream data. If aoe2techtree changes its format, or a patch adds an armor class the bot doesn't know yet, the job fails and you find out before your users do.
 
-The bot uses fuzzy string matching to handle typos and variations:
-- `?civ briton` matches "Britons"
+## Fuzzy Matching
+
+The bot handles typos and shorthand:
+
+- `?civ briton` / `?civ brits` match "Britons"
 - `?unit knght` matches "Knight"
-- `?civ mongol` matches "Mongols"
+- `?unit skirms` matches "Skirmisher", `?unit e skirm` matches "Elite Skirmisher"
+- `?unit hca` matches "Heavy Cavalry Archer"
 
-Matching threshold can be adjusted in `.env`.
+Shorthand lives in `manager/retriever.py` (`UNIT_ALIASES`, `CIV_ALIASES`, ...). The tests check that every alias points at a real name.
 
-### Automatic Updates
+## Development
 
-When the AoE2 team updates the game and the GitHub repo is updated:
-1. The bot will detect outdated cache (after `DATA_CACHE_HOURS`)
-2. Automatically download fresh data
-3. No manual intervention needed
-
-Admins can force an update with `?update`.
+```bash
+pip install -r requirements-dev.txt
+pytest                    # all tests (downloads live data, ~5 seconds)
+pytest -m "not network"   # offline tests only
+```
 
 ## Deployment
 
-### Running on Windows
+### Running on Raspberry Pi / Linux
 
 ```bash
-# Run directly
-python discord_bot.py
-
-# Or create a batch file (run_bot.bat):
-@echo off
-python discord_bot.py
-pause
-```
-
-### Running on Raspberry Pi
-
-```bash
-# Install Python 3 if needed
 sudo apt update
 sudo apt install python3 python3-pip
-
-# Install dependencies
 pip3 install -r requirements.txt
-
-# Run the bot
-python3 discord_bot.py
+python3 run.py
 ```
 
-#### Run on Startup (Raspberry Pi)
+#### Run on Startup
 
 Create a systemd service:
 
@@ -178,13 +150,14 @@ Add this content (adjust paths):
 ```ini
 [Unit]
 Description=AoE2 Discord Bot
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=pi
-WorkingDirectory=/home/pi/aoe2_bot
-ExecStart=/usr/bin/python3 /home/pi/aoe2_bot/discord_bot.py
+WorkingDirectory=/home/pi/AoE2_ChatBot
+ExecStart=/usr/bin/python3 /home/pi/AoE2_ChatBot/run.py
 Restart=always
 RestartSec=10
 
@@ -197,27 +170,25 @@ Enable and start:
 ```bash
 sudo systemctl enable aoe2bot
 sudo systemctl start aoe2bot
-sudo systemctl status aoe2bot
-```
-
-View logs:
-```bash
-sudo journalctl -u aoe2bot -f
+sudo journalctl -u aoe2bot -f   # view logs
 ```
 
 ## File Structure
 
 ```
-aoe2_bot/
-├── discord_bot.py        # Main bot file
-├── commands.py           # Discord command handlers
-├── data_manager.py       # JSON data management
-├── retriever.py          # Data retrieval with fuzzy matching
-├── llm_handler.py        # Optional LLM integration
-├── config.py             # Configuration management
-├── requirements.txt      # Python dependencies
-├── .env                  # Your configuration (create from .env.example)
-└── data/                 # Cached JSON files (auto-created)
+AoE2_ChatBot/
+├── run.py                    # Entry point
+├── config.py                 # Configuration (reads .env)
+├── bot/
+│   ├── discord_bot.py        # Bot setup, slash command sync, error handling
+│   └── commands.py           # Commands + background update task
+├── manager/
+│   ├── data_manager.py       # Download, validate, cache and parse the game data
+│   └── retriever.py          # Name matching, aliases, autocomplete
+├── tests/                    # pytest suite (offline + live-data tests)
+├── scripts/diagnose_data.py  # Print the structure of the cached data.json
+├── .github/workflows/        # Daily test run against the latest upstream data
+└── data/                     # Downloaded data cache (auto-created, not in git)
 ```
 
 ## Troubleshooting
@@ -226,32 +197,31 @@ aoe2_bot/
 
 - Check your `DISCORD_TOKEN` in `.env`
 - Make sure all dependencies are installed: `pip install -r requirements.txt`
-- Check Python version: `python --version` (need 3.8+)
 
-### Commands not working
+### Slash commands don't show up
 
-- Make sure bot has proper Discord permissions
+- Global slash commands can take a while to appear the first time. Set `DEV_GUILD_ID` to your server's ID for instant updates while testing.
+- Make sure the bot was invited with the `applications.commands` scope.
+
+### Prefix commands don't respond
+
+- Enable "Message Content Intent" in the Discord Developer Portal
 - Check the command prefix in `.env` (default is `?`)
-- Try `?help` to see available commands
 
-### Data not loading
+### Data not loading or outdated
 
-- Check internet connection (bot needs to download from GitHub)
-- Check if GitHub is accessible: visit https://github.com/SiegeEngineers/aoe2techtree
-- Delete the `data/` folder and restart the bot to force re-download
+- Run `?datainfo` to see the data version and the last check (and any error)
+- Run `?checkupdates` to check right away
+- Delete the `data/` folder and restart the bot to force a fresh download
 
 ### "Civilization not found"
 
-- Use `?civs` to see all civilization names
-- Bot uses fuzzy matching, but try using exact names
+- Use `?civs` (or the slash command autocomplete) to see all names
 - Try adjusting `FUZZY_MATCH_THRESHOLD` in `.env`
 
-## Contributing
+## Credits
 
-This bot uses data from the excellent [aoe2techtree.net](https://aoe2techtree.net) project. 
-
-All game data is maintained by the AoE2 community at:
-https://github.com/SiegeEngineers/aoe2techtree
+This bot uses data from the excellent [aoe2techtree.net](https://aoe2techtree.net) project, maintained by the AoE2 community at https://github.com/SiegeEngineers/aoe2techtree.
 
 ## License
 

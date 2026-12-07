@@ -1,62 +1,208 @@
 # -*- coding: utf-8 -*-
-from fuzzywuzzy import fuzz, process
+from rapidfuzz import fuzz, process, utils
+
 from manager.data_manager import DataManager
+
+# Community shorthand -> official in-game name. Targets are checked against the live
+# data by tests/test_retriever.py, so a rename upstream shows up as a failing test.
+UNIT_ALIASES = {
+    'skirm': 'Skirmisher', 'skirms': 'Skirmisher',
+    'imp skirm': 'Imperial Skirmisher', 'imp skirms': 'Imperial Skirmisher',
+    'xbow': 'Crossbowman', 'xbows': 'Crossbowman',
+    'arb': 'Arbalester', 'arbs': 'Arbalester', 'arba': 'Arbalester',
+    'ca': 'Cavalry Archer', 'cav archer': 'Cavalry Archer', 'cav archers': 'Cavalry Archer',
+    'hca': 'Heavy Cavalry Archer',
+    'hc': 'Hand Cannoneer', 'hcs': 'Hand Cannoneer', 'hand cannon': 'Hand Cannoneer',
+    'bbc': 'Bombard Cannon', 'bc': 'Bombard Cannon',
+    'scout': 'Scout Cavalry', 'scouts': 'Scout Cavalry',
+    'lc': 'Light Cavalry',
+    'pala': 'Paladin', 'pally': 'Paladin', 'palas': 'Paladin',
+    'cav': 'Cavalier',
+    'spear': 'Spearman', 'spears': 'Spearman',
+    'pike': 'Pikeman', 'pikes': 'Pikeman',
+    'halb': 'Halberdier', 'halbs': 'Halberdier',
+    'maa': 'Man-at-Arms', 'm@a': 'Man-at-Arms', 'men at arms': 'Man-at-Arms',
+    'ls': 'Long Swordsman', 'longsword': 'Long Swordsman', 'longswords': 'Long Swordsman',
+    '2h': 'Two-Handed Swordsman', '2hs': 'Two-Handed Swordsman',
+    'two handed': 'Two-Handed Swordsman',
+    'champ': 'Champion', 'champs': 'Champion',
+    'mango': 'Mangonel', 'mangos': 'Mangonel',
+    'treb': 'Trebuchet', 'trebs': 'Trebuchet',
+    'scorp': 'Scorpion', 'scorps': 'Scorpion', 'heavy scorp': 'Heavy Scorpion',
+    'ram': 'Battering Ram', 'rams': 'Battering Ram',
+    'sram': 'Siege Ram', 'capped': 'Capped Ram',
+    'sonager': 'Siege Onager', 'so': 'Siege Onager',
+    'vil': 'Villager', 'vill': 'Villager', 'vils': 'Villager', 'vills': 'Villager',
+    'villy': 'Villager', 'villies': 'Villager',
+    'tk': 'Teutonic Knight', 'tks': 'Teutonic Knight',
+    'ww': 'War Wagon',
+    'camel': 'Camel Rider', 'camels': 'Camel Rider',
+    'hcamel': 'Heavy Camel Rider', 'heavy camel': 'Heavy Camel Rider',
+    'icr': 'Imperial Camel Rider', 'imp camel': 'Imperial Camel Rider',
+    'cata': 'Cataphract', 'catas': 'Cataphract',
+    'jan': 'Janissary', 'jani': 'Janissary', 'janis': 'Janissary',
+    'conq': 'Conquistador', 'conqs': 'Conquistador',
+    'demo': 'Demolition Ship', 'demos': 'Demolition Ship',
+    'cg': 'Cannon Galleon',
+    'fs': 'Fire Ship',
+    'longbow': 'Longbowman', 'longbows': 'Longbowman',
+    'cko': 'Chu Ko Nu', 'chu': 'Chu Ko Nu',
+    'bele': 'Battle Elephant', 'battle ele': 'Battle Elephant',
+    'war ele': 'War Elephant', 'ele archer': 'Elephant Archer',
+    'steppe': 'Steppe Lancer', 'steppes': 'Steppe Lancer',
+    'eagle': 'Eagle Warrior', 'eagles': 'Eagle Warrior',
+    'ee': 'Elite Eagle Warrior',
+    'geno': 'Genoese Crossbowman', 'genoese': 'Genoese Crossbowman',
+    'organ': 'Organ Gun', 'organs': 'Organ Gun',
+    'monks': 'Monk',
+}
+
+CIV_ALIASES = {
+    'brits': 'Britons', 'briton': 'Britons',
+    'byz': 'Byzantines', 'byzan': 'Byzantines', 'byzantine': 'Byzantines',
+    'portu': 'Portuguese', 'porto': 'Portuguese', 'portus': 'Portuguese',
+    'hindu': 'Hindustanis', 'hindus': 'Hindustanis',
+    'viet': 'Vietnamese', 'viets': 'Vietnamese',
+    'bohe': 'Bohemians', 'bohes': 'Bohemians', 'bohos': 'Bohemians',
+    'burgs': 'Burgundians', 'burgundy': 'Burgundians',
+    'lithu': 'Lithuanians', 'lithus': 'Lithuanians',
+    'sicis': 'Sicilians',
+    'teuts': 'Teutons',
+    'saras': 'Saracens',
+    'mayas': 'Mayans',
+    'burm': 'Burmese',
+    'ethi': 'Ethiopians', 'ethios': 'Ethiopians',
+    'gurj': 'Gurjaras',
+    'drav': 'Dravidians', 'dravs': 'Dravidians',
+    'bengs': 'Bengalis',
+    'georgs': 'Georgians',
+    'armos': 'Armenians',
+    'jurch': 'Jurchens',
+    'varangs': 'Varangians',
+}
+
+BUILDING_ALIASES = {
+    'tc': 'Town Center',
+    'rax': 'Barracks',
+    'range': 'Archery Range',
+    'bs': 'Blacksmith', 'smith': 'Blacksmith',
+    'uni': 'University',
+    'ws': 'Siege Workshop', 'siege ws': 'Siege Workshop', 'workshop': 'Siege Workshop',
+    'mc': 'Mining Camp',
+    'tower': 'Watch Tower',
+}
+
+TECH_ALIASES = {
+    'loom': 'Loom',
+    'wheelbarrow': 'Wheelbarrow',
+    'ha': 'Hand Cart', 'handcart': 'Hand Cart',
+    'bl': 'Bloodlines',
+    'conscript': 'Conscription',
+    'ballistic': 'Ballistics',
+}
+
+# Queries shorter than this use plain ratio: WRatio would match them as a substring
+# of almost any long name.
+_SHORT_QUERY = 4
+
+
+def _norm(text):
+    return ' '.join(text.lower().split())
+
 
 class DataRetriever:
     """Retrieve and query AoE2 data with proper formatting"""
 
-    def __init__(self, fuzzy_threshold=80):
+    def __init__(self, fuzzy_threshold=80, data_dir='data', repo='SiegeEngineers/aoe2techtree',
+                 branch='master', github_token=None, auto_load=True, data_manager=None):
         """Initialize the retriever"""
-        self.data_manager = DataManager()
+        self.data_manager = data_manager or DataManager(
+            data_dir=data_dir, repo=repo, branch=branch,
+            github_token=github_token, auto_load=auto_load,
+        )
         self.fuzzy_threshold = fuzzy_threshold
+
+    # ------------------------------------------------------------------
+    # Name matching
+    # ------------------------------------------------------------------
+
+    def _match(self, query, choices, aliases):
+        """Exact name -> alias -> 'elite <alias>' -> fuzzy match. Returns a name or None."""
+        q = _norm(query or '')
+        if not q or not choices:
+            return None
+
+        by_lower = {c.lower(): c for c in choices}
+        if q in by_lower:
+            return by_lower[q]
+
+        target = aliases.get(q)
+        if target and target.lower() in by_lower:
+            return by_lower[target.lower()]
+
+        # 'elite skirms', 'e skirm', 'e. cata'
+        for prefix in ('elite ', 'e. ', 'e '):
+            if q.startswith(prefix):
+                rest = q[len(prefix):]
+                base = aliases.get(rest, rest).lower()
+                for candidate in (f'elite {base}', f'e. {base}'):
+                    if candidate in by_lower:
+                        return by_lower[candidate]
+
+        scorer = fuzz.ratio if len(q) < _SHORT_QUERY else fuzz.WRatio
+        match = process.extractOne(q, choices, scorer=scorer, processor=utils.default_process,
+                                   score_cutoff=self.fuzzy_threshold)
+        return match[0] if match else None
 
     def fuzzy_match_civ(self, civ_name):
         """Find closest matching civilization name"""
-        all_civs = self.data_manager.get_civ_names()
-
-        if not all_civs:
-            return None
-
-        match, score = process.extractOne(civ_name, all_civs, scorer=fuzz.ratio)
-        if score >= self.fuzzy_threshold:
-            return match
-        return None
+        return self._match(civ_name, self.data_manager.get_civ_names(), CIV_ALIASES)
 
     def fuzzy_match_unit(self, unit_name):
         """Find closest matching unit name"""
-        all_units = self.data_manager.get_unit_names()
-
-        if not all_units:
-            return None
-
-        match, score = process.extractOne(unit_name, all_units, scorer=fuzz.ratio)
-        if score >= self.fuzzy_threshold:
-            return match
-        return None
+        return self._match(unit_name, self.data_manager.get_unit_names(), UNIT_ALIASES)
 
     def fuzzy_match_tech(self, tech_name):
         """Find closest matching technology name"""
-        all_techs = self.data_manager.get_tech_names()
-
-        if not all_techs:
-            return None
-
-        match, score = process.extractOne(tech_name, all_techs, scorer=fuzz.ratio)
-        if score >= self.fuzzy_threshold:
-            return match
-        return None
+        return self._match(tech_name, self.data_manager.get_tech_names(), TECH_ALIASES)
 
     def fuzzy_match_building(self, building_name):
         """Find closest matching building name"""
-        all_buildings = self.data_manager.get_building_names()
+        return self._match(building_name, self.data_manager.get_building_names(),
+                           BUILDING_ALIASES)
 
-        if not all_buildings:
-            return None
+    @staticmethod
+    def suggest(choices, current, limit=25):
+        """Names for slash-command autocomplete: prefix matches, then substring matches.
+        Falls back to fuzzy matches only when nothing contains the text (typos)."""
+        q = _norm(current or '')
+        if not q:
+            return list(choices[:limit])
+        starts = [c for c in choices if c.lower().startswith(q)]
+        contains = [c for c in choices if q in c.lower() and c not in starts]
+        result = starts + contains
+        if not result:
+            fuzzy = process.extract(q, choices, scorer=fuzz.WRatio,
+                                    processor=utils.default_process, limit=limit,
+                                    score_cutoff=70)
+            result = [name for name, _, _ in fuzzy]
+        return result[:limit]
 
-        match, score = process.extractOne(building_name, all_buildings, scorer=fuzz.ratio)
-        if score >= self.fuzzy_threshold:
-            return match
-        return None
+    def suggest_civs(self, current):
+        return self.suggest(self.get_all_civs(), current)
+
+    def suggest_units(self, current):
+        return self.suggest(self.get_all_units(), current)
+
+    def suggest_techs(self, current):
+        return self.suggest(self.get_all_techs(), current)
+
+    def suggest_buildings(self, current):
+        return self.suggest(self.get_all_buildings(), current)
+
+    # ------------------------------------------------------------------
+    # Lookups
+    # ------------------------------------------------------------------
 
     def get_civ_info(self, civ_name):
         """Get complete civilization information"""
@@ -96,37 +242,21 @@ class DataRetriever:
         matched_name = self.fuzzy_match_unit(unit_name)
         if not matched_name:
             return None
-
-        # get_unit_data now includes parsed armor, attacks, and counter info
-        unit_data = self.data_manager.get_unit_data(matched_name)
-        if not unit_data:
-            return None
-
-        return unit_data
+        return self.data_manager.get_unit_data(matched_name)
 
     def get_tech_info(self, tech_name):
         """Get technology information by name"""
         matched_name = self.fuzzy_match_tech(tech_name)
         if not matched_name:
             return None
-
-        tech_data = self.data_manager.get_tech_data(matched_name)
-        if not tech_data:
-            return None
-
-        return tech_data
+        return self.data_manager.get_tech_data(matched_name)
 
     def get_building_info(self, building_name):
         """Get building information by name"""
         matched_name = self.fuzzy_match_building(building_name)
         if not matched_name:
             return None
-
-        building_data = self.data_manager.get_building_data(matched_name)
-        if not building_data:
-            return None
-
-        return building_data
+        return self.data_manager.get_building_data(matched_name)
 
     def compare_civs(self, civ1_name, civ2_name):
         """Compare two civilizations"""
@@ -179,9 +309,21 @@ class DataRetriever:
         """Search buildings by partial name match"""
         return self.data_manager.search_buildings(query)
 
+    # ------------------------------------------------------------------
+    # Updates (blocking: call from a worker thread in async code)
+    # ------------------------------------------------------------------
+
+    def check_for_updates(self):
+        """(update_available, remote_version). Raises requests.RequestException."""
+        return self.data_manager.check_for_updates()
+
+    def refresh_data(self, force=False):
+        """Download new data if upstream changed. Returns an UpdateResult."""
+        return self.data_manager.refresh(force=force)
+
     def force_data_update(self):
-        """Force update of data from GitHub"""
-        self.data_manager.force_update()
+        """Force a fresh download from GitHub"""
+        return self.data_manager.refresh(force=True)
 
     def get_data_info(self):
         """Get information about loaded data"""
@@ -189,30 +331,7 @@ class DataRetriever:
 
 
 if __name__ == '__main__':
-    # Test retriever
     retriever = DataRetriever()
-
-    print("=== Testing fuzzy matching ===")
-    briton_match = retriever.fuzzy_match_civ('briton')
-    archer_match = retriever.fuzzy_match_unit('archer')
-    print(f"'briton' matches: {briton_match}")
-    print(f"'archer' matches: {archer_match}")
-
-    print("\n=== All civilizations ===")
-    civs = retriever.get_all_civs()
-    print(f"Found {len(civs)} civilizations")
-
-    print("\n=== Data info ===")
-    info = retriever.get_data_info()
-    for key, value in info.items():
-        print(f"{key}: {value}")
-
-    print("\n=== Test: Archer unit with proper formatting ===")
-    archer = retriever.get_unit_info('Archer')
-    if archer:
-        print(f"\nUnit: {archer['name']}")
-        print(f"HP: {archer.get('HP')}")
-        print(f"Attack (raw): {archer.get('Attack')}")
-        print(f"Attacks (parsed): {archer.get('Attacks_Parsed')}")
-        print(f"Armor (parsed): {archer.get('Armor_Parsed')}")
-        print(f"Counter Info: {archer.get('Counter_Info')}")
+    for query in ('briton', 'knght', 'skirms', 'e skirm', 'hca', 'brits', 'tc'):
+        print(query, '->', retriever.fuzzy_match_unit(query) or retriever.fuzzy_match_civ(query)
+              or retriever.fuzzy_match_building(query))

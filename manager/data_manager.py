@@ -1,44 +1,140 @@
 # -*- coding: utf-8 -*-
+"""
+AoE2 data manager.
+
+Data comes from the aoe2techtree repository (github.com/SiegeEngineers/aoe2techtree),
+which the community updates after every AoE2 DE patch.
+
+How updates work:
+  * The cache in ``<data_dir>/current/`` is one snapshot of upstream's ``data/`` folder,
+    pinned to a single commit. ``version.json`` records that commit's SHA.
+  * ``check_for_updates()`` makes ONE GitHub API call and compares the latest commit SHA
+    touching ``data/`` with the cached SHA. No timestamps, so no timezone issues.
+  * ``refresh()`` downloads data.json, strings.json and every civ tree from that exact
+    commit into a staging folder, validates it, and only then swaps it in. A failed or
+    broken download never replaces working data.
+  * Lookups only read the in-memory snapshot; they never touch the network.
+"""
+import html as html_lib
 import json
-import requests
-from datetime import datetime, timedelta
+import logging
+import os
+import re
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
+
+import requests
+
+log = logging.getLogger(__name__)
+
+EMPTY_DESCRIPTION = {'description': '', 'strong_vs': [], 'weak_vs': [], 'effect': ''}
+
+
+class DataValidationError(ValueError):
+    """Downloaded or cached data does not have the expected shape."""
+
+
+def _normalize_key(name):
+    """'Britons' / 'BRITONS.json' stem / 'britons' -> 'britons'"""
+    return re.sub(r'[^a-z0-9]', '', name.lower())
+
+
+def _patch_label(message):
+    """'Implement DE Update 188329' -> 'Update 188329'; '' if the commit isn't a patch."""
+    m = re.search(r'update\s+(\d{5,})', message or '', flags=re.IGNORECASE)
+    return f"Update {m.group(1)}" if m else ''
+
+
+def _patch_notes_url(message):
+    """Upstream puts the official patch notes link in the commit body."""
+    m = re.search(r'https?://(?:www\.)?ageofempires\.com/\S+', message or '')
+    return m.group(0).rstrip(').,') if m else ''
+
+
+@dataclass
+class DataSnapshot:
+    """One consistent set of game data. Replaced as a whole on refresh."""
+    main: dict = field(default_factory=dict)
+    strings: dict = field(default_factory=dict)
+    trees: dict = field(default_factory=dict)
+    version: dict = field(default_factory=dict)
+    data: dict = field(default_factory=dict)
+    # section ('Unit'/'Tech'/'Building') -> {lower display name: (display name, id)}
+    indexes: dict = field(default_factory=dict)
+    # section -> sorted unique display names
+    names: dict = field(default_factory=dict)
+
+    @property
+    def is_empty(self):
+        return not self.main
+
+
+@dataclass
+class UpdateResult:
+    """Outcome of DataManager.refresh()."""
+    downloaded: bool                 # a new snapshot was downloaded and swapped in
+    changed: bool                    # upstream commit differs from what we had
+    version: dict
+    previous_version: dict = field(default_factory=dict)
+    new_civs: list = field(default_factory=list)
+    removed_civs: list = field(default_factory=list)
+    counts: dict = field(default_factory=dict)
+    previous_counts: dict = field(default_factory=dict)
+
 
 class DataManager:
     """Manage AoE2 data from GitHub JSON files with proper armor class handling"""
 
-    # Armor class mappings (from AoE2 game data)
+    # Armor/attack class IDs as used in the game data (verified against the units that
+    # carry them, e.g. Monks have class 25, Trebuchets 17 + 20, Eagle Warriors 29).
     ARMOR_CLASSES = {
-        0: "Unused",
+        0: "Wonders",
         1: "Infantry",
         2: "Turtle Ships",
         3: "Base Pierce",
         4: "Base Melee",
-        5: "War Elephant",
+        5: "War Elephants",
         8: "Cavalry",
         11: "All Buildings",
         13: "Stone Defense",
+        14: "Predator Animals",
         15: "Archers",
-        16: "Ships & Camels",
-        17: "Rams",
-        19: "Trees",
-        20: "Unique Units",
-        21: "Siege Weapons",
-        22: "Standard Buildings",
-        23: "Walls & Gates",
-        24: "Gunpowder Units",
-        25: "Boars",
-        26: "Monks",
-        27: "Castle",
-        28: "Spearmen",
-        29: "Cavalry Archers",
-        30: "Eagle Warriors",
-        31: "Camels",
-        32: "Fishing Ships",
-        34: "Mamelukes",
-        35: "Heroes",
-        36: "Hussite Wagons",
+        16: "Ships",
+        17: "Rams & Trebuchets",
+        18: "Trees",
+        19: "Unique Units",
+        20: "Siege Weapons",
+        21: "Standard Buildings",
+        22: "Walls & Gates",
+        23: "Gunpowder Units",
+        24: "Boars",
+        25: "Monks",
+        26: "Castles",
+        27: "Spearmen",
+        28: "Cavalry Archers",
+        29: "Eagle Warriors",
+        30: "Camels",
+        31: "Obsolete",
+        32: "Condottieri",
+        33: "Unused",
+        34: "Fishing Ships",
+        35: "Mamelukes",
+        36: "Heroes & Kings",
+        37: "Hussite Wagons",
+        38: "Crossbows & Slingers",
+        39: "Mounted Units",
+        40: "Houses & Walls",
+        41: "Fire Ships",
+        60: "Warships",
     }
+
+    # Classes that are never worth showing as an armor or bonus line.
+    # 3/4 are the base pierce/melee values, 31 is on every unit with 0, 33 is unused.
+    HIDDEN_CLASSES = {3, 4, 31, 33}
 
     # Unit type classifications - used only for the display label ("Cavalry Unit" etc.)
     # Counter data (strong_against / countered_by) is intentionally NOT stored here
@@ -54,165 +150,352 @@ class DataManager:
         'Monk':           {},
     }
 
-    def __init__(self, data_dir="data", cache_hours=24):
-        """Initialize the data manager"""
+    # strings.json keys relative to an entry's LanguageNameId. Checked against the
+    # name_string_id / help_string_id values in the civ trees by the tests.
+    NAME_STRING_OFFSETS = {'Unit': 9000, 'Building': 9000, 'Tech': 10000}
+    HELP_STRING_OFFSET = 21000
+    SECTIONS = ('Unit', 'Tech', 'Building')
+
+    API_ROOT = "https://api.github.com"
+    RAW_ROOT = "https://raw.githubusercontent.com"
+    TREE_DOWNLOAD_WORKERS = 8
+
+    def __init__(self, data_dir="data", repo="SiegeEngineers/aoe2techtree", branch="master",
+                 github_token=None, auto_load=True):
+        """Initialize the data manager.
+
+        auto_load: load the cached snapshot from disk, downloading it if there is none.
+        Pass False to defer that to ensure_loaded() (the bot does this in a worker thread).
+        """
         self.data_dir = Path(data_dir)
-        self.data_dir.mkdir(exist_ok=True)
-        self.cache_hours = cache_hours
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.repo = repo
+        self.branch = branch
+        self.github_token = github_token
 
-        # GitHub URLs
-        self.base_url = "https://raw.githubusercontent.com/SiegeEngineers/aoe2techtree/master/data"
-        self.api_base = "https://api.github.com/repos/SiegeEngineers/aoe2techtree/commits"
+        self.session = requests.Session()
+        self.session.headers['User-Agent'] = 'aoe2-discord-bot'
 
-        self.files = {'main': 'data.json'}
-        self.trees_url = f"{self.base_url}/trees"
+        self._snapshot = DataSnapshot()
+        self._refresh_lock = threading.Lock()
+        self.unknown_armor_classes = set()
+        self.last_checked = None        # UTC datetime of the last successful update check
+        self.last_check_error = None    # message of the last failed check, if any
 
-        # Data caches
-        self.data = {}
-        self.civ_trees = {}
-        self.unit_counters = {}
+        if auto_load:
+            self.ensure_loaded()
 
-        # Load data
-        self.load_all_data()
+    # ------------------------------------------------------------------
+    # Paths
+    # ------------------------------------------------------------------
 
-    def _get_cache_file(self, filename):
-        return self.data_dir / filename
+    @property
+    def current_dir(self):
+        return self.data_dir / 'current'
 
-    def _get_metadata_file(self, filename):
-        return self.data_dir / f"{filename}.meta"
+    @property
+    def staging_dir(self):
+        return self.data_dir / '.staging'
 
-    def _check_for_updates(self):
-        """Check if GitHub data has been updated"""
+    @property
+    def old_dir(self):
+        return self.data_dir / '.old'
+
+    # ------------------------------------------------------------------
+    # Snapshot access
+    # ------------------------------------------------------------------
+
+    @property
+    def data(self):
+        """{'main': data.json, 'strings': strings.json} of the current snapshot."""
+        return self._snapshot.data
+
+    @property
+    def version(self):
+        return self._snapshot.version
+
+    @property
+    def civ_trees(self):
+        return self._snapshot.trees
+
+    def is_loaded(self):
+        return not self._snapshot.is_empty
+
+    def ensure_loaded(self):
+        """Load the snapshot from disk; download one if the cache is missing or broken."""
+        if self.is_loaded():
+            return
         try:
-            url = f"{self.api_base}?path=data&per_page=1"
-            response = requests.get(url, timeout=10)
-            response.raise_for_status()
+            self._snapshot = self._read_snapshot(self.current_dir)
+            log.info("Loaded cached AoE2 data (%s)", self.version.get('sha', 'unknown')[:7])
+            return
+        except FileNotFoundError:
+            log.info("No cached AoE2 data found, downloading...")
+        except (ValueError, OSError) as e:
+            log.warning("Cached AoE2 data is unusable (%s), downloading again...", e)
+        self.refresh(force=True)
 
-            commits = response.json()
-            if commits and len(commits) > 0:
-                last_commit_date = commits[0]['commit']['committer']['date']
-                last_commit_time = datetime.strptime(last_commit_date, '%Y-%m-%dT%H:%M:%SZ')
+    # ------------------------------------------------------------------
+    # HTTP
+    # ------------------------------------------------------------------
 
-                meta_file = self._get_metadata_file('data.json')
-                if meta_file.exists():
-                    with open(meta_file, 'r', encoding='utf-8') as f:
-                        meta = json.load(f)
-                        cached_time = datetime.fromisoformat(meta.get('last_update', '2000-01-01'))
+    def _api_get(self, path, params=None):
+        headers = {'Accept': 'application/vnd.github+json'}
+        if self.github_token:
+            headers['Authorization'] = f"Bearer {self.github_token}"
+        response = self.session.get(f"{self.API_ROOT}{path}", params=params,
+                                    headers=headers, timeout=15)
+        response.raise_for_status()
+        return response.json()
 
-                        if last_commit_time > cached_time:
-                            print(f"GitHub data updated: {last_commit_date}")
-                            return True
-                else:
-                    return True
+    def _raw_get(self, ref, path):
+        """Download a file from the repo at a given commit SHA (or branch) as bytes."""
+        response = self.session.get(f"{self.RAW_ROOT}/{self.repo}/{ref}/{path}", timeout=30)
+        response.raise_for_status()
+        return response.content
 
-        except Exception as e:
-            print(f"Could not check for updates: {e}")
+    # ------------------------------------------------------------------
+    # Update checking
+    # ------------------------------------------------------------------
 
-        return False
+    def get_remote_version(self):
+        """Latest upstream commit that touched data/, plus the most recent game patch
+        among the last few commits. One GitHub API request.
 
-    def _save_metadata(self, filename):
-        """Save metadata about the cached file"""
-        meta_file = self._get_metadata_file(filename)
-        metadata = {
-            'last_update': datetime.now().isoformat(),
-            'filename': filename
+        Raises requests.RequestException if GitHub can't be reached.
+        """
+        commits = self._api_get(f"/repos/{self.repo}/commits",
+                                params={'path': 'data', 'sha': self.branch, 'per_page': 10})
+        if not commits:
+            raise requests.RequestException("GitHub returned no commits for data/")
+        latest = commits[0]
+        version = {
+            'sha': latest['sha'],
+            'date': latest['commit']['committer']['date'],
+            'message': latest['commit']['message'].splitlines()[0],
+            'patch': '',
+            'patch_notes_url': '',
+            'patch_date': '',
         }
-        with open(meta_file, 'w', encoding='utf-8') as f:
-            json.dump(metadata, f, indent=2)
+        for commit in commits:
+            message = commit['commit']['message']
+            label, url = _patch_label(message), _patch_notes_url(message)
+            if label or url:
+                version.update(patch=label or message.splitlines()[0], patch_notes_url=url,
+                               patch_date=commit['commit']['committer']['date'])
+                break
+        return version
 
-    def _is_cache_valid(self, filepath):
-        """Check if cached file is still valid"""
-        if not filepath.exists():
-            return False
+    def check_for_updates(self):
+        """Return (update_available, remote_version).
 
-        if self._check_for_updates():
-            print("GitHub data has been updated, invalidating cache...")
-            return False
-
-        file_time = datetime.fromtimestamp(filepath.stat().st_mtime)
-        age = datetime.now() - file_time
-
-        return age < timedelta(hours=self.cache_hours)
-
-    def _download_file(self, filename, url):
-        """Download a file from GitHub"""
+        Raises requests.RequestException if GitHub can't be reached.
+        """
         try:
-            print(f"Downloading {filename}...")
-            response = requests.get(url, timeout=30)
-            response.raise_for_status()
-
-            cache_file = self._get_cache_file(filename)
-            with open(cache_file, 'w', encoding='utf-8') as f:
-                json.dump(response.json(), f, indent=2)
-
-            self._save_metadata(filename)
-            print(f"Downloaded {filename} successfully")
-            return response.json()
+            remote = self.get_remote_version()
         except requests.RequestException as e:
-            print(f"Error downloading {filename}: {e}")
-            return None
+            self.last_check_error = str(e)
+            raise
+        self.last_checked = datetime.now(timezone.utc)
+        self.last_check_error = None
+        return remote['sha'] != self.version.get('sha'), remote
 
-    def _load_file(self, key, filename):
-        """Load a data file (from cache or download)"""
-        cache_file = self._get_cache_file(filename)
+    def refresh(self, force=False):
+        """Download the latest data if upstream changed (or always, with force=True).
 
-        if self._is_cache_valid(cache_file):
-            print(f"Loading {filename} from cache...")
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
+        Returns an UpdateResult. Raises on network or validation failure; the
+        current data stays in place in that case.
+        """
+        with self._refresh_lock:
+            try:
+                update_available, remote = self.check_for_updates()
+            except requests.RequestException:
+                if not force:
+                    raise
+                # Can't reach the API: fall back to the branch head, version unknown.
+                update_available, remote = True, None
 
-        url = f"{self.base_url}/{filename}"
-        data = self._download_file(filename, url)
+            old = self._snapshot
+            if not force and not update_available:
+                return UpdateResult(downloaded=False, changed=False, version=old.version,
+                                    counts=self._counts(old))
 
-        if data is None and cache_file.exists():
-            print(f"Download failed, using cached {filename}")
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
+            ref = remote['sha'] if remote else self.branch
+            log.info("Downloading AoE2 data at %s...", ref[:7])
+            self._download_to_staging(ref, remote)
+            try:
+                new = self._read_snapshot(self.staging_dir)
+            except Exception:
+                shutil.rmtree(self.staging_dir, ignore_errors=True)
+                raise
+            self._swap_staging_into_place()
+            self._snapshot = new
+            self._cleanup_legacy_files()
 
-        return data
+            old_civs, new_civs = set(old.main.get('civs', {})), set(new.main.get('civs', {}))
+            changed = old.version.get('sha') != new.version.get('sha') or old.is_empty
+            log.info("AoE2 data ready: %s (%s)", new.version.get('patch') or 'unknown version',
+                     new.version.get('sha', 'unknown')[:7])
+            return UpdateResult(
+                downloaded=True,
+                changed=changed,
+                version=new.version,
+                previous_version=old.version,
+                new_civs=sorted(new_civs - old_civs) if not old.is_empty else [],
+                removed_civs=sorted(old_civs - new_civs),
+                counts=self._counts(new),
+                previous_counts=self._counts(old),
+            )
 
-    def load_all_data(self):
-        """Load all data files"""
-        print("Loading AoE2 data...")
+    # ------------------------------------------------------------------
+    # Download / validate / swap
+    # ------------------------------------------------------------------
 
-        for key, filename in self.files.items():
-            data = self._load_file(key, filename)
-            if data:
-                self.data[key] = data
-            else:
-                print(f"Warning: Failed to load {filename}")
-                self.data[key] = {}
-
-        # Load strings.json
-        strings_data = self._load_strings()
-        if strings_data:
-            self.data['strings'] = strings_data
-
-    def _load_strings(self):
-        """Load strings.json"""
-        cache_file = self.data_dir / 'strings.json'
-
-        if self._is_cache_valid(cache_file):
-            print("Loading strings.json from cache...")
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
-
-        url = f"{self.base_url}/locales/en/strings.json"
+    def _download_to_staging(self, ref, remote):
+        staging = self.staging_dir
+        shutil.rmtree(staging, ignore_errors=True)
+        (staging / 'trees').mkdir(parents=True)
         try:
-            print("Downloading strings.json...")
-            response = requests.get(url, timeout=30)
-            response.raise_for_status()
-            data = response.json()
-            with open(cache_file, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
-            self._save_metadata('strings.json')
-            return data
+            (staging / 'data.json').write_bytes(self._raw_get(ref, 'data/data.json'))
+            (staging / 'strings.json').write_bytes(
+                self._raw_get(ref, 'data/locales/en/strings.json'))
+
+            main = json.loads((staging / 'data.json').read_text(encoding='utf-8'))
+            tree_files = self._list_tree_files(ref, main.get('civs', {}))
+
+            def fetch(filename):
+                (staging / 'trees' / filename).write_bytes(
+                    self._raw_get(ref, f'data/trees/{filename}'))
+
+            with ThreadPoolExecutor(max_workers=self.TREE_DOWNLOAD_WORKERS) as pool:
+                for future in [pool.submit(fetch, name) for name in tree_files]:
+                    future.result()
+
+            version = dict(remote or {'sha': ref, 'date': '', 'message': '', 'patch': '',
+                                      'patch_notes_url': '', 'patch_date': ''})
+            version['downloaded_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            (staging / 'version.json').write_text(json.dumps(version, indent=2), encoding='utf-8')
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+
+    def _list_tree_files(self, ref, civs):
+        """File names in data/trees/. Uses one API call, falls back to guessing names."""
+        try:
+            listing = self._api_get(f"/repos/{self.repo}/contents/data/trees",
+                                    params={'ref': ref})
+            return [item['name'] for item in listing
+                    if item.get('type') == 'file' and item['name'].endswith('.json')]
         except requests.RequestException as e:
-            print(f"Error downloading strings.json: {e}")
-            if cache_file.exists():
-                with open(cache_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            return None
+            log.warning("Could not list civ trees (%s), guessing file names", e)
+            return [f"{civ.upper().replace(' ', '_')}.json" for civ in civs]
+
+    @staticmethod
+    def _validate(main, strings):
+        problems = []
+        if not isinstance(main, dict):
+            raise DataValidationError("data.json is not a JSON object")
+        if not isinstance(main.get('civs'), dict) or not main['civs']:
+            problems.append("data.json has no civs")
+        data_section = main.get('data')
+        if not isinstance(data_section, dict):
+            problems.append("data.json has no 'data' section")
+        else:
+            for key in ('Unit', 'Tech', 'Building'):
+                if not isinstance(data_section.get(key), dict) or not data_section[key]:
+                    problems.append(f"data.json has no {key} entries")
+        if not isinstance(strings, dict) or len(strings) < 100:
+            problems.append("strings.json is missing or nearly empty")
+        if problems:
+            raise DataValidationError("; ".join(problems))
+
+    def _read_snapshot(self, directory):
+        """Read and validate a snapshot folder. Raises FileNotFoundError / ValueError."""
+        directory = Path(directory)
+        main = json.loads((directory / 'data.json').read_text(encoding='utf-8'))
+        strings = json.loads((directory / 'strings.json').read_text(encoding='utf-8'))
+        self._validate(main, strings)
+
+        version_file = directory / 'version.json'
+        version = (json.loads(version_file.read_text(encoding='utf-8'))
+                   if version_file.exists() else {})
+
+        tree_paths = {_normalize_key(p.stem): p for p in (directory / 'trees').glob('*.json')}
+        trees = {}
+        for civ in main['civs']:
+            path = tree_paths.get(_normalize_key(civ))
+            if path:
+                trees[civ] = json.loads(path.read_text(encoding='utf-8'))
+
+        indexes = {section: self._build_index(main, strings, section)
+                   for section in self.SECTIONS}
+        self._record_unknown_classes(main)
+        return DataSnapshot(
+            main=main,
+            strings=strings,
+            trees=trees,
+            version=version,
+            data={'main': main, 'strings': strings},
+            indexes=indexes,
+            names={section: sorted(name for name, _ in index.values())
+                   for section, index in indexes.items()},
+        )
+
+    def _swap_staging_into_place(self):
+        current, old = self.current_dir, self.old_dir
+        shutil.rmtree(old, ignore_errors=True)
+        if current.exists():
+            os.replace(current, old)
+        os.replace(self.staging_dir, current)
+        shutil.rmtree(old, ignore_errors=True)
+
+    def _cleanup_legacy_files(self):
+        """Remove cache files from the old flat layout (data.json, tree_*.json, *.meta)."""
+        legacy = [self.data_dir / 'data.json', self.data_dir / 'strings.json']
+        legacy += list(self.data_dir.glob('tree_*.json')) + list(self.data_dir.glob('*.meta'))
+        for path in legacy:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.debug("Could not remove legacy cache file %s: %s", path, e)
+
+    @staticmethod
+    def _counts(snapshot):
+        data_section = snapshot.main.get('data', {})
+        return {
+            'civs': len(snapshot.main.get('civs', {})),
+            'units': len(data_section.get('Unit', {})),
+            'techs': len(data_section.get('Tech', {})),
+            'buildings': len(data_section.get('Building', {})),
+        }
+
+    # ------------------------------------------------------------------
+    # Armor classes
+    # ------------------------------------------------------------------
+
+    def _class_name(self, class_id):
+        name = self.ARMOR_CLASSES.get(class_id)
+        if name is None:
+            if class_id not in self.unknown_armor_classes:
+                self.unknown_armor_classes.add(class_id)
+                log.warning("Unknown armor class %s in game data; add it to ARMOR_CLASSES",
+                            class_id)
+            name = f"Class {class_id}"
+        return name
+
+    def _record_unknown_classes(self, main):
+        for section in ('Unit', 'Building'):
+            for entry in main.get('data', {}).get(section, {}).values():
+                for key in ('Armours', 'Attacks'):
+                    for item in entry.get(key) or []:
+                        if isinstance(item, dict) and 'Class' in item:
+                            self._class_name(item['Class'])
+
+    # ------------------------------------------------------------------
+    # Parsing
+    # ------------------------------------------------------------------
 
     def parse_armor(self, armor_data):
         """
@@ -230,16 +513,13 @@ class DataManager:
                 class_id = armor.get('Class')
                 amount = armor.get('Amount', 0)
 
-                # Get armor class name
-                class_name = self.ARMOR_CLASSES.get(class_id, f"Class {class_id}")
-
                 # Map base melee/pierce to simple names
                 if class_id == 4:
                     armor_dict['Melee'] = amount
                 elif class_id == 3:
                     armor_dict['Pierce'] = amount
-                elif amount > 0:  # Only include non-zero armor classes
-                    armor_dict[class_name] = amount
+                elif amount > 0 and class_id not in self.HIDDEN_CLASSES:
+                    armor_dict[self._class_name(class_id)] = amount
 
         # Ensure Melee and Pierce are always present
         if 'Melee' not in armor_dict:
@@ -253,8 +533,8 @@ class DataManager:
         """
         Parse attack bonuses into readable format
 
-        Input: [{'Amount': 3, 'Class': 29}, {'Amount': 2, 'Class': 21}, ...]
-        Output: {'Base': 4, 'vs Cavalry Archer': 3, 'vs Siege': 2, ...}
+        Input: [{'Amount': 3, 'Class': 27}, {'Amount': 2, 'Class': 20}, ...]
+        Output: {'vs Spearmen': 3, 'vs Siege Weapons': 2, ...}
 
         Note: Attacks are ONLY bonus damage. Base damage is stored separately in the 'Attack' field.
         Class IDs 3 and 4 are 'Base Pierce' and 'Base Melee' which are NOT bonuses.
@@ -273,12 +553,9 @@ class DataManager:
                     class_id = atk.get('Class')
                     amount = atk.get('Amount', 0)
 
-                    # Skip base melee (4) and base pierce (3) - these are not bonuses
-                    if amount > 0 and class_id not in [3, 4]:
-                        class_name = self.ARMOR_CLASSES.get(class_id, f"Class {class_id}")
-                        # Only add meaningful bonus attacks (not "Unused" etc)
-                        if class_name and class_name != 'Unused':
-                            attacks[f'vs {class_name}'] = amount
+                    # Skip base melee (4) / base pierce (3) and placeholder classes
+                    if amount > 0 and class_id not in self.HIDDEN_CLASSES:
+                        attacks[f'vs {self._class_name(class_id)}'] = amount
 
         return attacks
 
@@ -297,8 +574,6 @@ class DataManager:
             weak_vs      - list of targets this entity is weak against
             effect       - first sentence from upgrade/effect block (techs)
         """
-        import re
-        import html as html_lib
 
         strings = self.data.get('strings', {})
         raw = strings.get(str(help_id), '')
@@ -460,23 +735,20 @@ class DataManager:
                 if isinstance(atk, dict):
                     class_id = atk.get('Class')
                     amount   = atk.get('Amount', 0)
-                    if amount > 0 and class_id not in [3, 4]:
-                        class_name = self.ARMOR_CLASSES.get(class_id, '')
-                        if class_name and class_name != 'Unused':
-                            bonus_damage_vs.append(class_name)
+                    if amount > 0 and class_id not in self.HIDDEN_CLASSES:
+                        bonus_damage_vs.append(self._class_name(class_id))
 
         return {
             'classification': classification,
             'bonus_damage_vs': bonus_damage_vs,
         }
 
-    def _resolve_unit_name(self, unit_data, unit_id, strings):
-        """Resolve unit name from unit data"""
-        import re
+    def _resolve_name(self, entry, section, strings):
+        """In-game display name of a Unit/Tech/Building entry (falls back to internal_name)"""
 
-        lang_id = unit_data.get('LanguageNameId')
+        lang_id = entry.get('LanguageNameId')
         if lang_id:
-            string_id = str(lang_id + 9000)
+            string_id = str(lang_id + self.NAME_STRING_OFFSETS[section])
             name = strings.get(string_id)
             if name and isinstance(name, str) and len(name) < 100:
                 cleaned = name.replace('<br>', ' ').replace('\n', ' ').strip()
@@ -484,33 +756,27 @@ class DataManager:
                 if '<' not in cleaned and '>' not in cleaned and 2 < len(cleaned) < 50:
                     return cleaned
 
-        internal = unit_data.get('internal_name', '')
+        internal = entry.get('internal_name', '')
         if internal and (any(c.islower() for c in internal) or ' ' in internal):
             return internal
 
         return None
 
-    def get_civ_names(self):
-        """Get list of all civilization names"""
-        main_data = self.data.get('main', {})
-        civs = main_data.get('civs', {})
-        return sorted(civs.keys())
+    def _resolve_unit_name(self, unit_data, unit_id, strings):
+        return self._resolve_name(unit_data, 'Unit', strings)
 
-    def get_civ_data(self, civ_name):
-        """Get civilization data by name"""
-        main_data = self.data.get('main', {})
-        civs = main_data.get('civs', {})
-        civ_name_lower = civ_name.lower()
+    def _help_string_id(self, entry):
+        if entry.get('LanguageHelpId'):
+            return entry['LanguageHelpId']
+        lang_id = entry.get('LanguageNameId')
+        return lang_id + self.HELP_STRING_OFFSET if lang_id else None
 
-        for name, data in civs.items():
-            if name.lower() == civ_name_lower:
-                return {'name': name, **data}
-        return None
+    def _describe(self, entry):
+        help_id = self._help_string_id(entry)
+        return self.parse_description_string(help_id) if help_id else dict(EMPTY_DESCRIPTION)
 
     def get_civ_parsed_info(self, civ_name):
         """Parse civ help string into structured data"""
-        import re
-        import html as html_lib
 
         civ_data = self.get_civ_data(civ_name)
         if not civ_data:
@@ -580,201 +846,170 @@ class DataManager:
 
         return result
 
+    def _build_index(self, main, strings, section):
+        """lower-case display name -> (display name, id). Lowest ID wins on duplicates."""
+        entries = main.get('data', {}).get(section, {})
+        index = {}
+        for entry_id in sorted(entries, key=lambda k: int(k) if str(k).isdigit() else 10**9):
+            name = self._resolve_name(entries[entry_id], section, strings)
+            if name and name.lower() not in index:
+                index[name.lower()] = (name, entry_id)
+        return index
+
+    def _lookup(self, section, name):
+        """(display name, raw entry) for an exact (case-insensitive) display name."""
+        snapshot = self._snapshot
+        found = snapshot.indexes.get(section, {}).get(name.lower())
+        if not found:
+            return None, None
+        display_name, entry_id = found
+        return display_name, snapshot.main['data'][section][entry_id]
+
+    # ------------------------------------------------------------------
+    # Lookups (in-memory only)
+    # ------------------------------------------------------------------
+
+    def get_civ_names(self):
+        """Get list of all civilization names"""
+        return sorted(self._snapshot.main.get('civs', {}).keys())
+
+    def get_civ_data(self, civ_name):
+        """Get civilization data by name"""
+        civs = self._snapshot.main.get('civs', {})
+        civ_name_lower = civ_name.lower()
+
+        for name, data in civs.items():
+            if name.lower() == civ_name_lower:
+                return {'name': name, **data}
+        return None
+
+    def load_civ_tree(self, civ_name):
+        """Get a civ's tech tree (downloaded together with the rest of the data)."""
+        trees = self._snapshot.trees
+        if civ_name in trees:
+            return trees[civ_name]
+        key = _normalize_key(civ_name)
+        for name, tree in trees.items():
+            if _normalize_key(name) == key:
+                return tree
+        return None
+
     def get_unit_names(self):
-        """Get all unit names"""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        units = data_section.get('Unit', {})
-        strings = self.data.get('strings', {})
-
-        unit_names = []
-        for unit_id, unit_data in units.items():
-            name = self._resolve_unit_name(unit_data, unit_id, strings)
-            if name:
-                unit_names.append(name)
-
-        return sorted(unit_names)
+        """Get all unit names (sorted, unique)"""
+        return list(self._snapshot.names.get('Unit', []))
 
     def get_unit_data(self, unit_name):
         """Get unit data by name with parsed armor and attacks"""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        units = data_section.get('Unit', {})
-        strings = self.data.get('strings', {})
-        unit_name_lower = unit_name.lower()
+        resolved_name, raw = self._lookup('Unit', unit_name)
+        if raw is None:
+            return None
+        unit_data = dict(raw)
 
-        for unit_id, unit_data in units.items():
-            resolved_name = self._resolve_unit_name(unit_data, unit_id, strings)
-            if resolved_name and resolved_name.lower() == unit_name_lower:
-                # Parse armor properly
-                armor_raw = unit_data.get('Armours') or unit_data.get('Armor')
-                unit_data['Armor_Parsed'] = self.parse_armor(armor_raw)
+        armor_raw = unit_data.get('Armours') or unit_data.get('Armor')
+        unit_data['Armor_Parsed'] = self.parse_armor(armor_raw)
 
-                # Parse attacks
-                attacks_raw = unit_data.get('Attacks') or unit_data.get('Attack')
-                unit_data['Attacks_Parsed'] = self.parse_attacks(attacks_raw)
+        attacks_raw = unit_data.get('Attacks') or unit_data.get('Attack')
+        unit_data['Attacks_Parsed'] = self.parse_attacks(attacks_raw)
 
-                # Counter info from armor-class heuristics (kept as fallback)
-                unit_data['Counter_Info'] = self.get_unit_counters_from_data(unit_data, resolved_name)
+        # Classification label + bonus damage targets from the attack classes
+        unit_data['Counter_Info'] = self.get_unit_counters_from_data(unit_data, resolved_name)
 
-                # Counter info parsed directly from the official description string
-                help_id = unit_data.get('LanguageHelpId')
-                unit_data['Description_Info'] = (
-                    self.parse_description_string(help_id) if help_id
-                    else {'description': '', 'strong_vs': [], 'weak_vs': [], 'effect': ''}
-                )
+        # Counter info parsed directly from the official description string
+        unit_data['Description_Info'] = self._describe(unit_data)
 
-                return {'name': resolved_name, **unit_data}
-        return None
+        return {'name': resolved_name, **unit_data}
 
     def search_units(self, query):
         """Return all units whose resolved name contains the query string."""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        units = data_section.get('Unit', {})
-        strings = self.data.get('strings', {})
+        snapshot = self._snapshot
+        units = snapshot.main.get('data', {}).get('Unit', {})
         query_lower = query.lower()
 
-        results = []
-        for unit_id, unit_data in units.items():
-            name = self._resolve_unit_name(unit_data, unit_id, strings)
-            if name and query_lower in name.lower():
-                results.append({'name': name, **unit_data})
+        results = [
+            {'name': name, **units[unit_id]}
+            for key, (name, unit_id) in snapshot.indexes.get('Unit', {}).items()
+            if query_lower in key
+        ]
         return sorted(results, key=lambda u: u['name'])
 
     def get_tech_names(self):
         """Get all technology names"""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        techs = data_section.get('Tech', {})
-        return sorted(techs.keys())
+        return list(self._snapshot.names.get('Tech', []))
 
     def get_tech_data(self, tech_name):
         """Get technology data by name, with description attached."""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        techs = data_section.get('Tech', {})
-        tech_name_lower = tech_name.lower()
-
-        for name, data in techs.items():
-            if name.lower() == tech_name_lower:
-                result = {'name': name, **data}
-                help_id = data.get('LanguageHelpId')
-                result['Description_Info'] = (
-                    self.parse_description_string(help_id) if help_id
-                    else {'description': '', 'strong_vs': [], 'weak_vs': [], 'effect': ''}
-                )
-                return result
-        return None
+        name, data = self._lookup('Tech', tech_name)
+        if data is None:
+            return None
+        result = {'name': name, **data}
+        result['Description_Info'] = self._describe(data)
+        return result
 
     def get_building_names(self):
         """Get all building names"""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        buildings = data_section.get('Building', {})
-        return sorted(buildings.keys())
+        return list(self._snapshot.names.get('Building', []))
 
     def get_building_data(self, building_name):
         """Get building data by name, with description and armor attached."""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        buildings = data_section.get('Building', {})
-        building_name_lower = building_name.lower()
+        name, data = self._lookup('Building', building_name)
+        if data is None:
+            return None
+        result = {'name': name, **data}
 
-        for name, data in buildings.items():
-            if name.lower() == building_name_lower:
-                result = {'name': name, **data}
-
-                # Parse armor so HP/armor fields show correctly
-                armor_raw = data.get('Armours') or data.get('Armor')
-                result['Armor_Parsed'] = self.parse_armor(armor_raw)
-
-                help_id = data.get('LanguageHelpId')
-                result['Description_Info'] = (
-                    self.parse_description_string(help_id) if help_id
-                    else {'description': '', 'strong_vs': [], 'weak_vs': [], 'effect': ''}
-                )
-                return result
-        return None
+        # Parse armor so HP/armor fields show correctly
+        armor_raw = data.get('Armours') or data.get('Armor')
+        result['Armor_Parsed'] = self.parse_armor(armor_raw)
+        result['Description_Info'] = self._describe(data)
+        return result
 
     def search_buildings(self, query):
         """Return all buildings whose name contains the query string."""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
-        buildings = data_section.get('Building', {})
+        snapshot = self._snapshot
+        buildings = snapshot.main.get('data', {}).get('Building', {})
         query_lower = query.lower()
 
-        results = []
-        for name, data in buildings.items():
-            if query_lower in name.lower():
-                results.append({'name': name, **data})
+        results = [
+            {'name': name, **buildings[building_id]}
+            for key, (name, building_id) in snapshot.indexes.get('Building', {}).items()
+            if query_lower in key
+        ]
         return sorted(results, key=lambda b: b['name'])
 
     def get_data_info(self):
         """Get information about loaded data"""
-        main_data = self.data.get('main', {})
-        data_section = main_data.get('data', {})
+        snapshot = self._snapshot
+        counts = self._counts(snapshot)
+        version = snapshot.version
 
-        info = {}
-        info['civs_count'] = len(main_data.get('civs', {}))
-        info['units_count'] = len(data_section.get('Unit', {}))
-        info['techs_count'] = len(data_section.get('Tech', {}))
-        info['buildings_count'] = len(data_section.get('Building', {}))
-
-        data_file = self._get_cache_file('data.json')
-        if data_file.exists():
-            file_time = datetime.fromtimestamp(data_file.stat().st_mtime)
-            info['last_update'] = file_time.strftime('%Y-%m-%d %H:%M:%S')
-
+        info = {
+            'civs_count': counts['civs'],
+            'units_count': counts['units'],
+            'techs_count': counts['techs'],
+            'buildings_count': counts['buildings'],
+            'trees_count': len(snapshot.trees),
+            'version_sha': version.get('sha', ''),
+            'version_date': version.get('date', ''),
+            'version_message': version.get('message', ''),
+            'version_patch': version.get('patch', ''),
+            'patch_notes_url': version.get('patch_notes_url', ''),
+            'patch_date': version.get('patch_date', ''),
+            'downloaded_at': version.get('downloaded_at', ''),
+            'last_checked': self.last_checked.isoformat(timespec='seconds')
+                            if self.last_checked else '',
+            'last_check_error': self.last_check_error or '',
+            'unknown_armor_classes': sorted(self.unknown_armor_classes),
+        }
+        # Kept for callers that used the old key
+        info['last_update'] = info['downloaded_at']
         return info
 
-    def force_update(self):
-        """Force download of fresh data"""
-        print("Forcing data update...")
+    def commit_url(self, sha=None):
+        sha = sha or self.version.get('sha')
+        return f"https://github.com/{self.repo}/commit/{sha}" if sha else ''
 
-        for key, filename in self.files.items():
-            url = f"{self.base_url}/{filename}"
-            data = self._download_file(filename, url)
-            if data:
-                self.data[key] = data
 
-        strings_data = self._load_strings()
-        if strings_data:
-            self.data['strings'] = strings_data
-
-        print("Data update complete!")
-
-    def load_civ_tree(self, civ_name):
-        """Load civ tech tree"""
-        if civ_name in self.civ_trees:
-            return self.civ_trees[civ_name]
-
-        normalized = civ_name.lower().replace(' ', '_')
-        filename = f"{normalized}.json"
-        cache_file = self.data_dir / f"tree_{filename}"
-
-        if self._is_cache_valid(cache_file):
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                tree_data = json.load(f)
-                self.civ_trees[civ_name] = tree_data
-                return tree_data
-
-        url = f"{self.trees_url}/{filename}"
-        try:
-            response = requests.get(url, timeout=30)
-            response.raise_for_status()
-            tree_data = response.json()
-
-            with open(cache_file, 'w', encoding='utf-8') as f:
-                json.dump(tree_data, f, indent=2)
-
-            self.civ_trees[civ_name] = tree_data
-            return tree_data
-        except requests.RequestException:
-            if cache_file.exists():
-                with open(cache_file, 'r', encoding='utf-8') as f:
-                    tree_data = json.load(f)
-                    self.civ_trees[civ_name] = tree_data
-                    return tree_data
-
-        return None
+if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
+    dm = DataManager()
+    for key, value in dm.get_data_info().items():
+        print(f"{key}: {value}")

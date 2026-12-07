@@ -66,39 +66,37 @@ DISCORD_TOKEN=paste_your_token_here
 
 Save and close the file.
 
-## Step 5: Test
+## Step 5: Test (optional)
 
 Test that everything works:
 
 ```bash
-# Windows
-python test_bot.py
-
-# Raspberry Pi
-python3 test_bot.py
+pip install -r requirements-dev.txt
+pytest
 ```
 
-You should see "All tests passed!"
+You should see all tests pass.
 
 ## Step 6: Run the Bot
 
 ### Windows
 ```bash
-python discord_bot.py
+python run.py
 
 # Or just double-click run_bot.bat
 ```
 
 ### Raspberry Pi
 ```bash
-python3 discord_bot.py
+python3 run.py
 ```
 
-You should see:
+You should see something like:
 ```
+Loaded cached AoE2 data (e56728e)   <- or "Downloading AoE2 data..." on first start
+Commands loaded
+Synced 15 slash commands globally
 Bot is ready! Logged in as AoE2 Bot
-Connected to X server(s)
-Commands loaded successfully!
 ```
 
 ## Step 7: Invite Bot to Your Server
@@ -108,6 +106,7 @@ Commands loaded successfully!
 3. Go to "OAuth2" > "URL Generator"
 4. Select scopes:
    - bot
+   - applications.commands (for slash commands)
 5. Select bot permissions:
    - Send Messages
    - Embed Links
@@ -126,7 +125,10 @@ In your Discord server, try these commands:
 ?civ Britons
 ?unit Knight
 ?compare Britons Franks
+?patch
 ```
+
+Slash commands work too: type `/unit` and pick a unit from the autocomplete list.
 
 ## Troubleshooting
 
@@ -159,24 +161,25 @@ In your Discord server, try these commands:
 ### Change Command Prefix
 In `.env`:
 ```
-COMMAND_PREFIX=?
+COMMAND_PREFIX=!
 ```
-Now use `?civ Britons` instead of `?civ Britons`
+Now use `!civ Britons` instead of `?civ Britons`
 
-### Update Data More Frequently
+### Announce New Patches
+In `.env`, set the ID of the channel to post in (right-click the channel > Copy Channel ID,
+with Developer Mode enabled in Discord's settings):
+```
+UPDATE_CHANNEL_ID=123456789012345678
+```
+When aoe2techtree publishes new data, the bot posts the patch, a link to the patch notes and
+what changed.
+
+### Check For Updates More Often
 In `.env`:
 ```
-DATA_CACHE_HOURS=12
+UPDATE_CHECK_MINUTES=30
 ```
-Bot will check for updates every 12 hours
-
-### Add LLM Support (Optional)
-1. Get a Groq API key from https://console.groq.com
-2. In `.env`:
-```
-GROQ_API_KEY=your_groq_key_here
-```
-3. Now you can use natural language: `?aoe2 What are the Britons bonuses?`
+Each check is a single small GitHub request; data is only downloaded when it changed.
 
 ## That's It!
 

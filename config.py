@@ -4,6 +4,12 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
+
+def _int_or_none(value):
+    value = (value or '').strip()
+    return int(value) if value.isdigit() else None
+
+
 class Config:
     """Configuration settings for the bot"""
 
@@ -12,25 +18,31 @@ class Config:
     COMMAND_PREFIX = os.getenv('COMMAND_PREFIX', '?')
     BOT_ADMIN_IDS = [int(id.strip()) for id in os.getenv('BOT_ADMIN_IDS', '').split(',') if id.strip()]
 
+    # Optional: a guild (server) ID to sync slash commands to instantly while developing.
+    # Without it, slash commands are synced globally.
+    DEV_GUILD_ID = _int_or_none(os.getenv('DEV_GUILD_ID'))
+
     # Data Settings
     DATA_CACHE_DIR = os.getenv('DATA_CACHE_DIR', 'data')
-    DATA_CACHE_HOURS = int(os.getenv('DATA_CACHE_HOURS', '24'))  # 24 hours
 
-    # LLM Settings (optional - bot works without LLM)
-    LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'groq')  # 'groq' or 'ollama'
-    GROQ_API_KEY = os.getenv('GROQ_API_KEY')
-    OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
-    OLLAMA_BASE_URL = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
-    LLM_MODEL = os.getenv('LLM_MODEL', 'llama-3.1-70b-versatile')
-    LLM_MAX_TOKENS = int(os.getenv('LLM_MAX_TOKENS', '1024'))
+    # How often the bot asks GitHub whether aoe2techtree has new data.
+    # One check costs a single GitHub API request.
+    UPDATE_CHECK_MINUTES = int(os.getenv('UPDATE_CHECK_MINUTES', '60'))
+
+    # Optional: channel ID where the bot announces data updates (new patches).
+    UPDATE_CHANNEL_ID = _int_or_none(os.getenv('UPDATE_CHANNEL_ID'))
+
+    # Optional: GitHub token. Raises the API limit from 60 to 5000 requests per hour.
+    # Not needed for normal use; only the update check uses the API.
+    GITHUB_TOKEN = os.getenv('GITHUB_TOKEN') or None
 
     # Bot Behavior
     MAX_RESPONSE_LENGTH = 2000  # Discord message limit
     FUZZY_MATCH_THRESHOLD = int(os.getenv('FUZZY_MATCH_THRESHOLD', '80'))
 
     # GitHub Data Source
-    GITHUB_REPO = 'SiegeEngineers/aoe2techtree'
-    GITHUB_DATA_URL = 'https://raw.githubusercontent.com/SiegeEngineers/aoe2techtree/master/data'
+    GITHUB_REPO = os.getenv('GITHUB_REPO', 'SiegeEngineers/aoe2techtree')
+    GITHUB_BRANCH = os.getenv('GITHUB_BRANCH', 'master')
 
     @classmethod
     def validate(cls):

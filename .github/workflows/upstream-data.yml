@@ -1,0 +1,25 @@
+name: Tests (incl. latest upstream AoE2 data)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Daily: catches aoe2techtree format changes or new armor classes after a patch
+    - cron: '17 6 * * *'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -v
+        env:
+          # Raises the GitHub API rate limit for the live-data tests
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

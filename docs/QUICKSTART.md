@@ -171,6 +171,10 @@ with Developer Mode enabled in Discord's settings):
 ```
 UPDATE_CHANNEL_ID=123456789012345678
 ```
+Is the bot in several servers? List one channel per server, separated by commas:
+```
+UPDATE_CHANNEL_ID=123456789012345678,876543210987654321
+```
 When aoe2techtree publishes new data, the bot posts the patch, a link to the patch notes and
 what changed.
 

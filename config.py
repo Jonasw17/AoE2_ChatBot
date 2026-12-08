@@ -5,6 +5,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _int_list(value):
+    return [int(part.strip()) for part in (value or '').split(',') if part.strip().isdigit()]
+
+
 def _int_or_none(value):
     value = (value or '').strip()
     return int(value) if value.isdigit() else None
@@ -29,8 +33,9 @@ class Config:
     # One check costs a single GitHub API request.
     UPDATE_CHECK_MINUTES = int(os.getenv('UPDATE_CHECK_MINUTES', '60'))
 
-    # Optional: channel ID where the bot announces data updates (new patches).
-    UPDATE_CHANNEL_ID = _int_or_none(os.getenv('UPDATE_CHANNEL_ID'))
+    # Optional: channel ID(s) where the bot announces data updates (new patches).
+    # Comma-separated for several servers: one channel per server.
+    UPDATE_CHANNEL_IDS = _int_list(os.getenv('UPDATE_CHANNEL_ID'))
 
     # Optional: GitHub token. Raises the API limit from 60 to 5000 requests per hour.
     # Not needed for normal use; only the update check uses the API.

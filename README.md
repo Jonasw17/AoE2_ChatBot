@@ -53,7 +53,7 @@ Optional settings:
 | `COMMAND_PREFIX` | `?` | Prefix for text commands |
 | `BOT_ADMIN_IDS` | | Comma-separated user IDs allowed to run admin commands (server admins always can) |
 | `UPDATE_CHECK_MINUTES` | `60` | How often to check aoe2techtree for new data (minimum 5) |
-| `UPDATE_CHANNEL_ID` | | Channel where the bot announces new patches |
+| `UPDATE_CHANNEL_ID` | | Channel(s) where the bot announces new patches; comma-separated for several servers |
 | `GITHUB_TOKEN` | | Optional; raises the GitHub API limit. Not needed for normal use |
 | `DEV_GUILD_ID` | | Server ID to sync slash commands to instantly while developing |
 | `DATA_CACHE_DIR` | `data` | Where downloaded data is stored |

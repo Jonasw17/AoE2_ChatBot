@@ -151,14 +151,16 @@ class AoE2Commands(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _announce_update(self, result):
-        channel_id = Config.UPDATE_CHANNEL_ID
-        if not channel_id:
+        if not Config.UPDATE_CHANNEL_IDS:
             return
-        try:
-            channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
-            await channel.send(embed=self._update_embed(result))
-        except discord.DiscordException as e:
-            log.warning("Could not announce the data update in channel %s: %s", channel_id, e)
+        embed = self._update_embed(result)
+        # One failing channel (deleted, bot kicked, no permission) must not stop the others.
+        for channel_id in Config.UPDATE_CHANNEL_IDS:
+            try:
+                channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+                await channel.send(embed=embed)
+            except discord.DiscordException as e:
+                log.warning("Could not announce the data update in channel %s: %s", channel_id, e)
 
     def _update_embed(self, result):
         version = result.version

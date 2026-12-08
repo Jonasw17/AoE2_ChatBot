@@ -153,6 +153,20 @@ Every 5 minutes `deploy.sh` runs `git fetch`; when `main` has new commits it pul
 desktop, and the server updates itself. Game data updates don't need a deploy; the bot fetches
 them itself. Logs: `docker logs -f aoe2bot`, deploy history: `deploy.log`.
 
+### Web chat (Bot Hub)
+
+The bot can also answer on a web page through the separate **bot-hub** project. Commands and
+cards are the same as in Discord. Add the bot to the hub's `BOT_TOKENS` (e.g. `aoe2:<token>`)
+and set in this bot's `.env`:
+
+```
+HUB_URL=wss://bots.example.com/bot
+HUB_TOKEN=<the same token>
+```
+
+Leave both empty to turn it off. The connection reconnects by itself and works even when
+Discord is down. Admin commands (`?updatedata`) only work in Discord.
+
 ### Running on Raspberry Pi / Linux without Docker
 
 ```bash
@@ -206,7 +220,9 @@ AoE2_ChatBot/
 ├── config.py                 # Configuration (reads .env)
 ├── bot/
 │   ├── discord_bot.py        # Bot setup, slash command sync, error handling
-│   └── commands.py           # Commands + background update task
+│   ├── commands.py           # Commands + background update task
+│   ├── hub_bridge.py         # Answers web chat (Bot Hub) with the same commands
+│   └── hub_client.py         # Bot Hub connection (copied from the bot-hub project)
 ├── manager/
 │   ├── data_manager.py       # Download, validate, cache and parse the game data
 │   └── retriever.py          # Name matching, aliases, autocomplete

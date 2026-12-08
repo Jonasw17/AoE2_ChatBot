@@ -1,6 +1,7 @@
 """
 Discord bot main file
 """
+import asyncio
 import logging
 import sys
 from pathlib import Path
@@ -13,15 +14,24 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from config import Config
 from bot.help import AoE2Help
+from bot.hub_bridge import bind_hub
 
 log = logging.getLogger('aoe2bot')
 
 
 class AoE2Bot(commands.Bot):
+    hub = None
+    _hub_task = None
+
     async def setup_hook(self):
         """Runs once before connecting (unlike on_ready, which fires on every reconnect)."""
         await self.load_extension('bot.commands')
         log.info("Commands loaded")
+
+        # The web hub connection runs alongside Discord and keeps working if Discord is down.
+        self.hub = bind_hub(self)
+        if self.hub:
+            self._hub_task = asyncio.create_task(self.hub.client.run(), name='bot-hub')
 
         try:
             if Config.DEV_GUILD_ID:
@@ -34,6 +44,11 @@ class AoE2Bot(commands.Bot):
                 log.info("Synced %d slash commands globally", len(synced))
         except discord.DiscordException as e:
             log.warning("Could not sync slash commands: %s", e)
+
+    async def close(self):
+        if self._hub_task:
+            self._hub_task.cancel()
+        await super().close()
 
 
 # Bot setup
@@ -57,6 +72,12 @@ async def on_ready():
 
     activity = discord.Game(name=f"Age of Empires 2 | {Config.COMMAND_PREFIX}help")
     await bot.change_presence(activity=activity)
+
+    if bot.hub:
+        try:
+            await bot.hub.refresh_info()   # show the real bot name and avatar in the hub
+        except Exception as e:
+            log.warning("Could not update Bot Hub info: %s", e)
 
 
 @bot.event

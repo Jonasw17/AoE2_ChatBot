@@ -44,6 +44,10 @@ class Config:
     GITHUB_REPO = os.getenv('GITHUB_REPO', 'SiegeEngineers/aoe2techtree')
     GITHUB_BRANCH = os.getenv('GITHUB_BRANCH', 'master')
 
+    # Optional: Bot Hub web page (the separate bot-hub project). Both must be set to connect.
+    HUB_URL = os.getenv('HUB_URL') or None          # e.g. wss://bots.example.com/bot
+    HUB_TOKEN = os.getenv('HUB_TOKEN') or None      # this bot's token from the hub's BOT_TOKENS
+
     @classmethod
     def validate(cls):
         """Validate required configuration"""

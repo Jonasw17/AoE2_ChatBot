@@ -87,6 +87,8 @@ class DataSnapshot:
     tree_techs: dict = field(default_factory=dict)
     # unit id -> [unit ids that upgrade from it]
     unit_children: dict = field(default_factory=dict)
+    # derived values computed on first use (line roots, fully upgraded lines, ...)
+    cache: dict = field(default_factory=dict)
 
     @property
     def is_empty(self):
@@ -1132,6 +1134,8 @@ class DataManager:
                 'time': upgrade.get('ResearchTime'),
                 'current': uid == unit_id,
                 'available': _is_available(nodes_by_unit[uid].get(civ)) if civ else None,
+                # False for another civ's exclusive upgrade (Imperial Skirmisher for Britons)
+                'in_tree': (civ in nodes_by_unit[uid]) if civ else None,
             })
         return steps
 
@@ -1169,10 +1173,13 @@ class DataManager:
             if bonus <= 0:
                 continue
             entry = lines.setdefault(root, {'root': snapshot.id_names['Unit'].get(root, name),
+                                            'root_id': root,
                                             'min': bonus, 'max': bonus, 'members': [],
-                                            'unique': True})
+                                            'ids': {}, 'bonus': {}, 'unique': True})
             entry['min'], entry['max'] = min(entry['min'], bonus), max(entry['max'], bonus)
             entry['members'].append(name)
+            entry['ids'][name] = uid
+            entry['bonus'][name] = bonus
             entry['unique'] &= bool((self.get_unit_availability(uid) or {}).get('unique'))
 
         for root, entry in lines.items():

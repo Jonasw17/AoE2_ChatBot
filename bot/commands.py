@@ -300,10 +300,10 @@ class AoE2Commands(commands.Cog):
     # --------------------------------------------------------
 
     @commands.hybrid_command(name="counter")
-    @app_commands.describe(unit_name="Unit name, e.g. Knight or skirms")
+    @app_commands.describe(unit_name="Unit, optionally with your civ: knight or knight britons")
     @app_commands.autocomplete(unit_name=unit_autocomplete)
     async def counter_info(self, ctx, *, unit_name: str):
-        """Find what counters a specific unit.  Usage: ?counter Knight"""
+        """What counters a unit (add your civ for your options).  Usage: ?counter Knight britons"""
         try:
             unit = self.retriever.get_counter_report(unit_name)
             if not unit:

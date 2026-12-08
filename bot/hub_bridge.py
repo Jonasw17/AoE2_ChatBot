@@ -26,7 +26,10 @@ SUGGESTERS = {
     'counter': 'suggest_units',
     'tech': 'suggest_techs',
     'building': 'suggest_buildings',
+    'matchup': 'suggest_civs',
+    'vs': 'suggest_units',
 }
+QUIZ_OPTIONS = ['civs', 'counters', 'units', 'stats']
 
 
 class _Typing:
@@ -40,8 +43,9 @@ class _Typing:
 class HubContext:
     """Just enough of commands.Context for the AoE2 commands: send(), defer(), typing()."""
 
-    def __init__(self, bot):
+    def __init__(self, bot, hub_user='web'):
         self.bot = bot
+        self.hub_user = hub_user      # identifies the web visitor (quiz progress)
         self.prefix = Config.COMMAND_PREFIX
         self.clean_prefix = Config.COMMAND_PREFIX
         self.author = SimpleNamespace(id=0, name='web', guild_permissions=None)
@@ -49,11 +53,14 @@ class HubContext:
         self.interaction = None
         self.replies = []
 
-    async def send(self, content=None, *, embed=None, embeds=None, **_ignored):
+    async def send(self, content=None, *, embed=None, embeds=None, view=None, **_ignored):
         if content:
             self.replies.append(text_reply(content))
         for item in ([embed] if embed is not None else []) + list(embeds or []):
             self.replies.append(embed_reply(item.to_dict()))
+        buttons = view_buttons(view)
+        if buttons:
+            self.replies.append({'type': 'buttons', 'buttons': buttons})
 
     reply = send
 
@@ -62,6 +69,19 @@ class HubContext:
 
     def typing(self, **_ignored):
         return _Typing()
+
+
+def view_buttons(view):
+    """Discord buttons that also carry a text command (`hub_command`) -> hub buttons."""
+    if view is None:
+        return []
+    buttons = []
+    for item in getattr(view, 'children', []):
+        command = getattr(item, 'hub_command', None)
+        if command:
+            buttons.append({'label': str(item.label or command)[:80], 'value': command})
+    view.stop()   # the web never clicks the Discord view itself
+    return buttons
 
 
 def _split_args(rest, count):
@@ -191,7 +211,8 @@ class HubBridge:
             return [text_reply(f"Missing an argument. Usage: `{usage}`")]
         args, kwargs = bound
 
-        ctx = HubContext(self.bot)
+        hub_user = str((user or {}).get('id') or (user or {}).get('name') or 'web')[:64]
+        ctx = HubContext(self.bot, hub_user)
         if command.cog is not None:
             await command.callback(command.cog, ctx, *args, **kwargs)
         else:
@@ -212,15 +233,21 @@ class HubBridge:
 
         name, _, rest = body.partition(' ')
         name = name.lower()
+        if name == 'quiz':
+            return [f'{prefix}quiz {o}' for o in QUIZ_OPTIONS if o.startswith(rest.strip().lower())]
         cog = self.bot.get_cog('AoE2Commands')
         method = SUGGESTERS.get(name)
         if not cog or not method:
             return []
         lead = ''
-        if name == 'compare':
+        if name in ('compare', 'matchup'):
             words, remainder = _split_args(rest, 1)
             if words and (rest.endswith(' ') or remainder):
                 lead, rest = words[0] + ' ', remainder
+        elif name == 'vs':
+            head, sep, tail = rest.rpartition(' vs ')
+            if sep:
+                lead, rest = head + ' vs ', tail
         items = getattr(cog.retriever, method)(rest)
         return [f'{prefix}{name} {lead}{item}' for item in items[:15]]
 

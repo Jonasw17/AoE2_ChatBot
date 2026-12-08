@@ -26,6 +26,7 @@ class AoE2Bot(commands.Bot):
     async def setup_hook(self):
         """Runs once before connecting (unlike on_ready, which fires on every reconnect)."""
         await self.load_extension('bot.commands')
+        await self.load_extension('bot.learn_commands')
         log.info("Commands loaded")
 
         # The web hub connection runs alongside Discord and keeps working if Discord is down.

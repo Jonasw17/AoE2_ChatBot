@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
+import re
+
 from rapidfuzz import fuzz, process, utils
 
 from manager.data_manager import DataManager
+from manager.insights import UNIT_TYPE_TECHS, Insights  # noqa: F401 (UNIT_TYPE_TECHS re-exported)
 
 # Community shorthand -> official in-game name. Targets are checked against the live
 # data by tests/test_retriever.py, so a rename upstream shows up as a failing test.
@@ -101,28 +104,6 @@ TECH_ALIASES = {
     'ballistic': 'Ballistics',
 }
 
-# Upgrades that matter for a unit type, shown per civ by `?unit <unit> <civ>`.
-# Names are checked against the civ trees by tests/test_retriever.py.
-_ARCHER_ATTACK = ['Fletching', 'Bodkin Arrow', 'Bracer', 'Thumb Ring', 'Ballistics', 'Chemistry']
-_ARCHER_ARMOR = ['Padded Archer Armor', 'Leather Archer Armor', 'Ring Archer Armor']
-_MELEE_ATTACK = ['Forging', 'Iron Casting', 'Blast Furnace']
-_CAV_ARMOR = ['Scale Barding Armor', 'Chain Barding Armor', 'Plate Barding Armor']
-_INF_ARMOR = ['Scale Mail Armor', 'Chain Mail Armor', 'Plate Mail Armor']
-UNIT_TYPE_TECHS = {
-    'Archer': _ARCHER_ATTACK + _ARCHER_ARMOR + ['Conscription'],
-    'Cavalry Archer': _ARCHER_ATTACK + _ARCHER_ARMOR + ['Parthian Tactics', 'Bloodlines',
-                                                        'Husbandry', 'Conscription'],
-    'Cavalry': _MELEE_ATTACK + _CAV_ARMOR + ['Bloodlines', 'Husbandry', 'Conscription'],
-    'Camel': _MELEE_ATTACK + _CAV_ARMOR + ['Bloodlines', 'Husbandry', 'Conscription'],
-    'Elephant': _MELEE_ATTACK + _CAV_ARMOR + ['Bloodlines', 'Husbandry', 'Conscription'],
-    'Infantry': _MELEE_ATTACK + _INF_ARMOR + ['Squires', 'Arson', 'Conscription'],
-    'Gunpowder': _ARCHER_ARMOR + ['Chemistry', 'Conscription'],
-    'Siege': ['Siege Engineers', 'Chemistry'],
-    'Monk': ['Redemption', 'Atonement', 'Sanctity', 'Fervor', 'Block Printing',
-             'Illumination', 'Herbal Medicine', 'Theocracy'],
-    'Ship': ['Careening', 'Dry Dock', 'Shipwright', 'Chemistry'],
-}
-
 # Queries shorter than this use plain ratio: WRatio would match them as a substring
 # of almost any long name.
 _SHORT_QUERY = 4
@@ -143,6 +124,7 @@ class DataRetriever:
             github_token=github_token, auto_load=auto_load,
         )
         self.fuzzy_threshold = fuzzy_threshold
+        self.insights = Insights(self.data_manager)
 
     # ------------------------------------------------------------------
     # Name matching
@@ -175,6 +157,19 @@ class DataRetriever:
         match = process.extractOne(q, choices, scorer=scorer, processor=utils.default_process,
                                    score_cutoff=self.fuzzy_threshold)
         return match[0] if match else None
+
+    def unit_match_score(self, query):
+        """(unit name, 0-100 confidence) for a unit query; (None, 0) if nothing matches."""
+        name = self.fuzzy_match_unit(query)
+        if not name:
+            return None, 0
+        q = _norm(query)
+        if q == name.lower() or UNIT_ALIASES.get(q, '').lower() == name.lower():
+            return name, 100
+        score = fuzz.WRatio(q, name.lower()) if len(q) >= _SHORT_QUERY else fuzz.ratio(q, name.lower())
+        if q.startswith(('elite ', 'e ', 'e. ')) and name.lower().startswith('elite'):
+            score = max(score, 95)
+        return name, score
 
     def fuzzy_match_civ(self, civ_name):
         """Find closest matching civilization name"""
@@ -279,6 +274,8 @@ class DataRetriever:
             'tech_tree': tech_tree
         }
 
+        result['fully_upgraded'] = self.insights.fully_upgraded(matched_name)
+
         parsed = self.data_manager.get_civ_parsed_info(matched_name)
         if parsed:
             result['civ_type'] = parsed.get('civ_type', '')
@@ -327,14 +324,85 @@ class DataRetriever:
         return unit
 
     def get_counter_report(self, query):
-        """Unit info plus the units that deal bonus damage to it."""
-        unit_query, _ = self.split_unit_and_civ(query)
+        """Unit info plus the units that deal bonus damage to it. With a civ
+        ('?counter knight britons'), also which of those counters that civ can build."""
+        unit_query, civ = self.split_unit_and_civ(query)
         unit = self.get_unit_info(unit_query)
         if not unit:
             return None
         unit['Bonus_Damage_From'] = self.data_manager.get_bonus_damage_sources(unit['name'])
         unit['Availability'] = self.data_manager.get_unit_availability(unit['Unit_Id'])
+        if civ:
+            parsed = self.data_manager.get_civ_parsed_info(civ) or {}
+            unit['Civ'] = {'name': civ, 'civ_type': parsed.get('civ_type', '')}
+            unit['Civ_Counters'] = self.insights.civ_counters(unit['name'], civ)
         return unit
+
+    _VS_SEPARATOR = re.compile(r'\s+(?:vs\.?|versus|against|v)\s+|\s*[,/|]\s*', re.IGNORECASE)
+
+    def _unit_side(self, text):
+        """'paladin franks' -> (unit name, civ or None, score)"""
+        unit_part, civ = self.split_unit_and_civ(text)
+        name, score = self.unit_match_score(unit_part)
+        return name, civ, score
+
+    def parse_vs(self, text):
+        """'knight halberdier', 'paladin franks vs halberdier britons', 'hca, skirms'
+        -> ((unit, civ), (unit, civ)) or None."""
+        text = _norm(text or '')
+        parts = [p for p in self._VS_SEPARATOR.split(text) if p.strip()]
+        if len(parts) == 2:
+            left, right = self._unit_side(parts[0]), self._unit_side(parts[1])
+            if left[0] and right[0]:
+                return (left[0], left[1]), (right[0], right[1])
+            return None
+        words = text.split()
+        best, best_key = None, None
+        for i in range(1, len(words)):
+            left = self._unit_side(' '.join(words[:i]))
+            right = self._unit_side(' '.join(words[i:]))
+            if not (left[0] and right[0]):
+                continue
+            key = (min(left[2], right[2]), left[2] + right[2])
+            if best_key is None or key > best_key:
+                best, best_key = ((left[0], left[1]), (right[0], right[1])), key
+        return best
+
+    def get_vs_report(self, text):
+        """Two units' combat stats (with civ upgrades if civs were given) and the duel."""
+        parsed = self.parse_vs(text)
+        if not parsed:
+            return None
+        (name_a, civ_a), (name_b, civ_b) = parsed
+        unit_a, unit_b = self.data_manager.get_unit_data(name_a), self.data_manager.get_unit_data(name_b)
+        a = self.insights.combat_stats(unit_a, civ_a)
+        b = self.insights.combat_stats(unit_b, civ_b)
+        return {'a': a, 'b': b, 'duel': self.insights.duel(a, b)}
+
+    def get_matchup(self, civ1_name, civ2_name):
+        """Both civs' info plus what each one has over the other."""
+        civ1, civ2 = self.get_civ_info(civ1_name), self.get_civ_info(civ2_name)
+        if not civ1 or not civ2:
+            return None
+        report = self.insights.matchup(civ1['name'], civ2['name'])
+        for key, civ in (('civ1_unique', civ1), ('civ2_unique', civ2)):
+            units = []
+            for unit_name in self._unique_unit_names(civ):
+                unit = self.get_unit_info(unit_name)
+                if unit:
+                    units.append({'name': unit['name'],
+                                  'weak_vs': unit.get('Description_Info', {}).get('weak_vs', [])})
+            report[key] = units
+        report['civ1'], report['civ2'] = civ1, civ2
+        return report
+
+    @staticmethod
+    def _unique_unit_names(civ):
+        names = []
+        for entry in civ.get('unique_units', []):
+            found = re.findall(r'([^,(]+?)\s*\(([^)]*)\)', entry)
+            names += [name.strip() for name, _ in found] or [entry.strip()]
+        return names
 
     def get_tech_info(self, tech_name):
         """Get technology information by name"""

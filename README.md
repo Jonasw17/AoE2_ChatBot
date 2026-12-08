@@ -4,17 +4,20 @@ A Discord bot that provides information about AoE2 DE civilizations, units, tech
 
 ## Features
 
-- Civilization information (bonuses, team bonus, unique units, unique techs)
+- Civilization information (bonuses, team bonus, unique units, unique techs, fully upgraded unit lines)
 - Unit statistics (cost, HP, attack with bonus damage, armor, range, accuracy, speed)
 - Where a unit is trained, its upgrade line with upgrade costs, and which civs get it
 - Civ-specific unit lookups: `?unit arbalester britons` shows whether Britons get it and which upgrades they miss
-- Unit counters from the game's own "Strong vs. / Weak vs." text, plus every unit that deals bonus damage to it
+- Unit counters from the game's own "Strong vs. / Weak vs." text, plus every unit that deals bonus damage to it,
+  or only the counters your civ can build (`?counter knight britons`)
+- Learning tools: a 1v1 calculator (`?vs`), civ matchups (`?matchup`), a spaced-repetition quiz (`?quiz`)
+  and your last game from aoe2companion (`?lastgame`)
 - Technology and building information
 - Compare two civilizations
 - Prefix commands (`?civ Britons`) **and** slash commands (`/civ`) with autocomplete
 - Typo-tolerant name matching plus community shorthand (`skirms`, `hca`, `xbow`, `brits`, `tc`)
 - Automatic data updates: new patches are picked up within an hour, with an optional announcement
-- Lightweight - uses JSON files instead of a database, no paid APIs
+- Lightweight - JSON files plus one small SQLite file for quiz progress, no paid APIs
 
 ## Quick Start
 
@@ -55,6 +58,9 @@ Optional settings:
 | `DEV_GUILD_ID` | | Server ID to sync slash commands to instantly while developing |
 | `DATA_CACHE_DIR` | `data` | Where downloaded data is stored |
 | `FUZZY_MATCH_THRESHOLD` | `80` | How strict name matching is, 0-100 |
+| `QUIZ_DB_PATH` | `data/quiz.sqlite3` | Where quiz progress is stored |
+| `PLAYER_API_USER_AGENT` | `aoe2-discord-bot` | User-Agent for the aoe2companion API (`?lastgame`); they ask for your project's URL |
+| `HUB_URL` / `HUB_TOKEN` | | Connect to a Bot Hub web page (see below) |
 
 ### 4. Running the Bot
 
@@ -72,7 +78,8 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
 ### Civilizations
 
 - `?civs` - List all civilizations
-- `?civ <name>` - Civilization info, e.g. `?civ Britons`, `?civ brits`
+- `?civ <name>` - Civilization info, e.g. `?civ Britons`, `?civ brits`. Includes the unit lines the civ
+  fully upgrades and the ones that are one upgrade short
 - `?compare <civ1> <civ2>` - Compare two civilizations, e.g. `?compare Britons Franks`
 
 ### Units
@@ -80,7 +87,22 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
 - `?units` - List all units
 - `?unit <name> [civ]` - Unit stats, upgrade line and availability, e.g. `?unit Knight`, `?unit skirms`
   - Add a civ for that civ's version: `?unit arbalester britons`, `?unit paladin brits`
-- `?counter <unit>` - What counters a unit, including which units deal bonus damage to it, e.g. `?counter Knight`
+- `?counter <unit> [civ]` - What counters a unit, including which units deal bonus damage to it, e.g. `?counter Knight`
+  - Add your civ to see only what you can build, and how far you can upgrade it: `?counter knight britons`
+
+### Learn
+
+- `?vs <unit> [civ] vs <unit> [civ]` - Who wins a 1v1, how many hits it takes, and which unit is more
+  cost-effective, e.g. `?vs knight vs halberdier`. With civs, their blacksmith upgrades and Bloodlines
+  are applied: `?vs paladin franks vs halberdier britons`. Civ bonuses, unique techs and micro aren't
+  counted.
+- `?matchup <civ1> <civ2>` - Where each civ is stronger (fully upgraded lines the other lacks), missing
+  key upgrades, and the unique units to watch, e.g. `?matchup britons franks`
+- `?quiz [civs|counters|units]` - Multiple-choice questions generated from the game data. Wrong answers
+  come back within minutes, right ones after longer and longer breaks (spaced repetition).
+  `?quiz stats` shows your progress and what to practice.
+- `?lastgame <player> [1v1|team]` - A player's last game from aoe2companion: map, civs, ratings and the
+  result, with a `?matchup` suggestion for 1v1s
 
 ### Technologies and Buildings
 
@@ -221,11 +243,17 @@ AoE2_ChatBot/
 ├── bot/
 │   ├── discord_bot.py        # Bot setup, slash command sync, error handling
 │   ├── commands.py           # Commands + background update task
+│   ├── learn_commands.py     # ?vs, ?matchup, ?quiz, ?lastgame
+│   ├── formatting.py         # Cards for civs, units and counters
+│   ├── learn_formatting.py   # Cards for the learning commands
 │   ├── hub_bridge.py         # Answers web chat (Bot Hub) with the same commands
 │   └── hub_client.py         # Bot Hub connection (copied from the bot-hub project)
 ├── manager/
 │   ├── data_manager.py       # Download, validate, cache and parse the game data
-│   └── retriever.py          # Name matching, aliases, autocomplete
+│   ├── retriever.py          # Name matching, aliases, autocomplete
+│   ├── insights.py           # Fully upgraded lines, civ counters, 1v1 math, matchups
+│   ├── quiz.py               # Quiz questions + spaced repetition (SQLite)
+│   └── players.py            # aoe2companion player lookups
 ├── tests/                    # pytest suite (offline + live-data tests)
 ├── scripts/diagnose_data.py  # Print the structure of the cached data.json
 ├── .github/workflows/        # Daily test run against the latest upstream data

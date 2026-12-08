@@ -149,6 +149,18 @@ def civ_embed(civ, prefix='?', compact=False):
             lines.append(f"{head}\n{bold_numbers(detail)}" if detail else head)
         embed.add_field(name='📜 Unique Techs', value=_truncate('\n'.join(lines)), inline=False)
 
+    upgraded = civ.get('fully_upgraded') or {}
+    if upgraded.get('full'):
+        if compact:
+            value = ', '.join(unit for _, units in upgraded['full'] for unit in units)
+        else:
+            value = '\n'.join(f"**{building}:** {', '.join(units)}" for building, units in upgraded['full'])
+            almost = upgraded.get('almost') or []
+            if almost:
+                shown = ', '.join(f"{unit} *(no {missing})*" for unit, missing in almost[:6])
+                value += f"\n*One upgrade short:* {shown}"
+        embed.add_field(name='💪 Fully upgraded', value=_truncate(value), inline=False)
+
     if compact:
         embed.set_footer(text=f"{prefix}civ {name.lower()} for details")
     else:
@@ -236,6 +248,8 @@ def _availability_text(availability):
 def _upgrade_line_text(steps, civ):
     parts = []
     for index, step in enumerate(steps):
+        if civ and step.get('in_tree') is False and not step['current']:
+            continue   # another civ's exclusive upgrade
         name = f"**{step['name']}**" if step['current'] else step['name']
         if civ and step['available'] is False:
             name = f"~~{step['name']}~~"
@@ -324,7 +338,51 @@ def _bonus_range(entry):
     return f"+{entry['max']}" if entry['min'] == entry['max'] else f"+{entry['min']}–{entry['max']}"
 
 
+def _civ_counter_line(entry):
+    status = entry['status']
+    line = f"**{entry['best']}** +{entry['bonus']}"
+    if status and status['full']:
+        line += '  ·  fully upgraded'
+    elif status:
+        missing = status['missing_units'] + status['missing_techs']
+        if missing:
+            line += f"  ·  no {', '.join(missing[:2])}"
+    return line
+
+
+def civ_counter_embed(unit, prefix='?'):
+    """?counter <unit> <civ>: only the counters that civ can build."""
+    name, civ = unit['name'], unit['Civ']
+    counters = unit.get('Civ_Counters') or {'available': [], 'missing': []}
+    embed = discord.Embed(title=f"Counters for {name}  ·  {civ['name']}",
+                          color=civ_color(civ.get('civ_type')))
+    desc = unit.get('Description_Info', {})
+    if desc.get('weak_vs'):
+        embed.description = f"🛡️ Countered by: {', '.join(desc['weak_vs'])}"
+
+    generic = [e for e in counters['available'] if not e['unique']][:6]
+    unique = [e for e in counters['available'] if e['unique']][:3]
+    if generic:
+        embed.add_field(name=f"✅ {civ['name']} can build", inline=False,
+                        value='\n'.join(_civ_counter_line(e) for e in generic))
+    else:
+        embed.add_field(name=f"✅ {civ['name']} can build", inline=False,
+                        value="No generic unit with bonus damage against it. Look at the "
+                              "\"Countered by\" list above.")
+    if unique:
+        embed.add_field(name='⭐ Own unique units', inline=False,
+                        value='\n'.join(f"**{e['best']}** +{e['bonus']}" for e in unique))
+    if counters['missing']:
+        embed.add_field(name=f"❌ Not in the {civ['name']} tech tree", inline=False,
+                        value=', '.join(e['line'] for e in counters['missing'][:6]))
+    embed.set_footer(text=f"{prefix}vs {name.lower()} <unit> {civ['name'].lower()} to test a matchup  ·  "
+                          "bonus damage is per hit")
+    return embed
+
+
 def counter_embed(unit, prefix='?'):
+    if unit.get('Civ'):
+        return civ_counter_embed(unit, prefix)
     name = unit['name']
     classification = unit.get('Counter_Info', {}).get('classification', 'Other')
     icon, color = unit_style(classification)
@@ -365,6 +423,6 @@ def counter_embed(unit, prefix='?'):
         embed.add_field(name='📈 Deals bonus damage to', value=_truncate(', '.join(bonuses)),
                         inline=False)
 
-    embed.set_footer(text="Bonus damage is per hit, after this unit's armor in that class; "
-                          "a range covers the upgrade line")
+    embed.set_footer(text=f"Add a civ for its options: {prefix}counter {name.lower()} britons  ·  "
+                          "bonus damage is per hit")
     return embed

@@ -10,6 +10,7 @@ from discord.ext import commands
 SECTIONS = [
     ("🏰 Civilizations", ["civs", "civ", "compare"]),
     ("⚔️ Units", ["units", "unit", "counter"]),
+    ("🎓 Learn", ["vs", "matchup", "quiz", "lastgame"]),
     ("📜 Technologies & Buildings", ["techs", "tech", "buildings", "building"]),
     ("🔄 Game Data", ["patch", "datainfo", "checkupdates", "updatedata"]),
     ("ℹ️ Other", ["commands", "info", "ping", "help"]),

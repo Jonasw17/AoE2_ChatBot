@@ -48,6 +48,14 @@ class Config:
     HUB_URL = os.getenv('HUB_URL') or None          # e.g. wss://bots.example.com/bot
     HUB_TOKEN = os.getenv('HUB_TOKEN') or None      # this bot's token from the hub's BOT_TOKENS
 
+    # Quiz progress (SQLite). Defaults to <DATA_CACHE_DIR>/quiz.sqlite3, which the Docker
+    # volume keeps across rebuilds.
+    QUIZ_DB_PATH = os.getenv('QUIZ_DB_PATH') or None
+
+    # ?lastgame uses the aoe2companion API, which asks clients to identify themselves with
+    # their project's URL as User-Agent. Set it to your repo URL if you like.
+    PLAYER_API_USER_AGENT = os.getenv('PLAYER_API_USER_AGENT') or None
+
     @classmethod
     def validate(cls):
         """Validate required configuration"""

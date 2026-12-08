@@ -7,6 +7,7 @@ from discord.ext import commands
 
 from bot.commands import AoE2Commands
 from bot.hub_bridge import HubBridge, bind_arguments
+from config import Config
 
 
 def test_bind_arguments_matches_prefix_parsing():
@@ -20,16 +21,18 @@ def test_bind_arguments_matches_prefix_parsing():
 
 
 @pytest.fixture
-def bridge(live_retriever, monkeypatch):
+def bridge(live_retriever, monkeypatch, tmp_path):
     async def no_background_work(self):
         pass
     monkeypatch.setattr(AoE2Commands, 'cog_load', no_background_work)
+    monkeypatch.setattr(Config, 'QUIZ_DB_PATH', str(tmp_path / 'quiz.sqlite3'))
 
     async def build():
         bot = commands.Bot(command_prefix='?', intents=discord.Intents.default())
         cog = AoE2Commands(bot)
         cog.retriever = live_retriever
         await bot.add_cog(cog)
+        await bot.load_extension('bot.learn_commands')
         return bot
 
     loop = asyncio.new_event_loop()
@@ -82,3 +85,31 @@ def test_bot_info_lists_commands(bridge):
     assert {'civ', 'unit', 'counter', 'compare', 'help'} <= names
     assert 'updatedata' not in names
     assert info['prefix'] == '?' and info['name']
+
+
+@pytest.mark.network
+def test_bridge_quiz_buttons_and_learning_commands(bridge):
+    def ask(message, visitor='browser-one-123'):
+        return bridge.run(bridge.on_message(message, {'name': 'web', 'id': visitor}))
+
+    question = ask('?quiz civs')
+    assert [r['type'] for r in question] == ['embed', 'buttons']
+    buttons = question[1]['buttons']
+    assert len(buttons) == 4 and all(b['value'].startswith('?quiz answer ') for b in buttons)
+
+    # another browser can't answer it
+    assert "someone else" in ask(buttons[0]['value'], visitor='browser-two-456')[0]['text']
+    result = ask(buttons[0]['value'])
+    assert result[0]['type'] == 'embed' and result[0]['embed']['title'].startswith(('✅', '❌'))
+    assert [b['label'] for b in result[1]['buttons']] == ['Next question', 'My progress']
+    stats = ask('?quiz stats')
+    assert '1' in stats[0]['embed']['description']
+
+    assert ask('?vs knight vs halberdier')[0]['embed']['title'] == 'Knight  vs  Halberdier'
+    assert ask('?matchup britons franks')[0]['embed']['title'] == 'Britons  vs  Franks'
+    assert 'Britons' in ask('?counter knight britons')[0]['embed']['title']
+    assert 'I need two units' in ask('?vs knight')[0]['text']
+
+    suggestions = bridge.run(bridge.on_suggest('?vs knight vs hal'))
+    assert '?vs knight vs Halberdier' in suggestions
+    assert bridge.run(bridge.on_suggest('?quiz co')) == ['?quiz counters']

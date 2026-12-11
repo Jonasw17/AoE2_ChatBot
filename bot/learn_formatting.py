@@ -1,4 +1,4 @@
-"""Embeds for the learning commands: ?vs, ?matchup, ?quiz, ?lastgame."""
+"""Embeds for the learning commands: ?vs, ?matchup, ?map, ?quiz, ?lastgame."""
 import math
 
 import discord
@@ -6,6 +6,7 @@ import discord
 from bot.formatting import civ_color, civ_type_line, cost_str, unit_style
 from manager.gameplan import plural
 from manager.insights import UNIT_TYPE_TECHS
+from manager.maps import STYLE_LABELS, WATER_LABELS, MapSources, map_key
 from manager.quiz import CATEGORIES, INTERVALS, LETTERS
 
 GREEN, RED, QUIZ_COLOR = 0x2ECC71, 0xE74C3C, 0x9B59B6
@@ -183,6 +184,90 @@ def matchup_embed(report, prefix='?'):
 
     embed.set_footer(text=f"Built from tech trees, civ bonuses and unit counters, not a pro build "
                           f"order  ·  {prefix}vs <unit> {n1.lower()} vs <unit> {n2.lower()} to test a fight")
+    return embed
+
+
+# ----------------------------------------------------------------------
+# ?map
+# ----------------------------------------------------------------------
+
+MAP_COLOR = 0xC27C0E
+
+
+def _games(count):
+    return f"{count / 1000:.1f}k" if count >= 1000 else str(count)
+
+
+def _date(value):
+    return f"{value.day} {value.strftime('%b %Y')}"
+
+
+def map_type_line(profile):
+    return f"{STYLE_LABELS[profile['style']]}{WATER_LABELS[profile['water']]}"
+
+
+def _pick_lines(picks, stats):
+    lines = []
+    for index, pick in enumerate(picks, 1):
+        rate = ''
+        if stats:
+            games, win_rate = stats['civs'].get(map_key(pick['civ']), (0, None))
+            if win_rate is not None and games >= 100:
+                rate = f"  ·  {win_rate:.1%} ({_games(games)} games)"
+        lines.append(f"**{index}. {pick['civ']}**{rate}\n{' · '.join(pick['reasons'])}")
+    return '\n'.join(lines)[:1024]
+
+
+def map_embed(profile, picks, ladder, stats, prefix='?', civ_names=()):
+    embed = discord.Embed(title=f"🗺️ {profile['name']}: best civs ({ladder})", color=MAP_COLOR)
+    lines = [map_type_line(profile)]
+    if profile['note']:
+        lines.append(_short(profile['note'], 200))
+    if profile['guessed']:
+        lines.append("*Map type guessed from its in-game description*")
+    embed.description = '\n'.join(lines)
+
+    fresh = stats if stats and not stats['stale'] else None
+    if 'picks' in picks:
+        embed.add_field(name='🏆 Best picks', value=_pick_lines(picks['picks'], fresh), inline=False)
+    else:
+        embed.add_field(name='🛡️ Pocket', value=_pick_lines(picks['pocket'], fresh), inline=False)
+        embed.add_field(name='🏹 Flank', value=_pick_lines(picks['flank'], fresh), inline=False)
+
+    if fresh:
+        names = {map_key(c): c for c in civ_names}
+        best = MapSources.best_win_rates(fresh)
+        if best:
+            value = '\n'.join(f"{names.get(civ, civ.title())}: **{rate:.1%}** ({_games(games)} games)"
+                              for civ, games, rate in best)
+            embed.add_field(name='📊 Highest win rates on this map', value=value, inline=False)
+        source = f"Win rates: aoe2-guide community stats from {_date(fresh['generated'])}"
+    elif stats:
+        source = f"Win rates hidden: the newest community stats are from {_date(stats['generated'])}"
+    else:
+        source = "No win-rate data for this map"
+    other = '1v1' if ladder == 'team' else 'team'
+    embed.set_footer(text=f"Picks from tech trees, civ bonuses and map type  ·  {source}  ·  "
+                          f"{prefix}map {profile['name'].lower()} {other}")
+    return embed
+
+
+def map_pool_embed(pools, profile_for, prefix='?'):
+    embed = discord.Embed(title="🗺️ Ranked map pool", color=MAP_COLOR)
+    found = False
+    for ladder, label in (('1v1', '⚔️ 1v1'), ('team', '👥 Team')):
+        pool = pools.get(ladder)
+        if not pool:
+            continue
+        found = True
+        lines = [f"**{name}**  ·  {map_type_line(profile_for(name))}" for name, _ in pool[:15]]
+        embed.add_field(name=label, value='\n'.join(lines)[:1024], inline=True)
+    if found:
+        embed.description = "Maps played on the ranked ladder in the last two weeks."
+    else:
+        embed.description = ("Couldn't load the current map pool from aoe2companion. "
+                             f"You can still ask for any map: `{prefix}map arabia`.")
+    embed.set_footer(text=f"{prefix}map <map> for civ picks  ·  {prefix}map <map> team for team games")
     return embed
 
 

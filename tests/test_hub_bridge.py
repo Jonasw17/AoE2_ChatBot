@@ -79,6 +79,33 @@ def test_bridge_suggestions(bridge):
     assert suggest('?ping x') == []
 
 
+class _NoMapSources:
+    def ranked_pool(self, ladder='1v1'):
+        return None
+
+    def map_descriptions(self):
+        return None
+
+    def win_rates(self, map_name, ladder='1v1'):
+        return None
+
+
+@pytest.mark.network
+def test_bridge_map_command(bridge):
+    bridge.bot.get_cog('LearningCommands').maps = _NoMapSources()     # no third-party calls
+
+    def ask(message):
+        return bridge.run(bridge.on_message(message, {'name': 'web'}))
+
+    assert ask('?map arabia')[0]['embed']['title'] == '🗺️ Arabia: best civs (1v1)'
+    team = ask('?map black forest team')[0]['embed']
+    assert team['title'] == '🗺️ Black Forest: best civs (team)'
+    assert [f['name'] for f in team['fields']][:2] == ['🛡️ Pocket', '🏹 Flank']
+    assert 'Couldn' in ask('?map')[0]['embed']['description']
+    assert "don't know a map" in ask('?map qwertyuiop')[0]['text']
+    assert '?map Arabia' in bridge.run(bridge.on_suggest('?map ara'))
+
+
 def test_bot_info_lists_commands(bridge):
     info = bridge.bot_info()
     names = {c['name'] for c in info['commands']}

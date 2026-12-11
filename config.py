@@ -61,6 +61,11 @@ class Config:
     # their project's URL as User-Agent. Set it to your repo URL if you like.
     PLAYER_API_USER_AGENT = os.getenv('PLAYER_API_USER_AGENT') or None
 
+    # ?map shows per-map civ win rates from this community stats file (aoe2-guide), but only
+    # while it's recent: older data than this many days is hidden.
+    MAP_STATS_URL = os.getenv('MAP_STATS_URL', 'https://aoe2-guide.vercel.app/data/ranked_data.json')
+    MAP_STATS_MAX_AGE_DAYS = int(os.getenv('MAP_STATS_MAX_AGE_DAYS', '30'))
+
     @classmethod
     def validate(cls):
         """Validate required configuration"""

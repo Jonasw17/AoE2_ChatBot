@@ -10,8 +10,8 @@ A Discord bot that provides information about AoE2 DE civilizations, units, tech
 - Civ-specific unit lookups: `?unit arbalester britons` shows whether Britons get it and which upgrades they miss
 - Unit counters from the game's own "Strong vs. / Weak vs." text, plus every unit that deals bonus damage to it,
   or only the counters your civ can build (`?counter knight britons`)
-- Learning tools: a 1v1 calculator (`?vs`), civ-vs-civ game plans (`?matchup`), a spaced-repetition quiz (`?quiz`)
-  and your last game from aoe2companion (`?lastgame`)
+- Learning tools: a 1v1 calculator (`?vs`), civ-vs-civ game plans (`?matchup`), civ picks per ranked map
+  (`?map`), a spaced-repetition quiz (`?quiz`) and your last game from aoe2companion (`?lastgame`)
 - Technology and building information
 - Compare two civilizations
 - Prefix commands (`?civ Britons`) **and** slash commands (`/civ`) with autocomplete
@@ -59,7 +59,9 @@ Optional settings:
 | `DATA_CACHE_DIR` | `data` | Where downloaded data is stored |
 | `FUZZY_MATCH_THRESHOLD` | `80` | How strict name matching is, 0-100 |
 | `QUIZ_DB_PATH` | `data/quiz.sqlite3` | Where quiz progress is stored |
-| `PLAYER_API_USER_AGENT` | `aoe2-discord-bot` | User-Agent for the aoe2companion API (`?lastgame`); they ask for your project's URL |
+| `PLAYER_API_USER_AGENT` | `aoe2-discord-bot` | User-Agent for the aoe2companion API (`?lastgame`, `?map`); they ask for your project's URL |
+| `MAP_STATS_URL` | aoe2-guide `ranked_data.json` | Community stats file with per-map civ win rates for `?map` |
+| `MAP_STATS_MAX_AGE_DAYS` | `30` | `?map` hides win rates older than this |
 | `HUB_URL` / `HUB_TOKEN` | | Connect to a Bot Hub web page (see below) |
 
 ### 4. Running the Bot
@@ -104,6 +106,12 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
 - `?quiz [civs|counters|units]` - Multiple-choice questions generated from the game data. Wrong answers
   come back within minutes, right ones after longer and longer breaks (spaced repetition).
   `?quiz stats` shows your progress and what to practice.
+- `?map [map] [team]` - The best civs for a map, e.g. `?map arabia` or `?map black forest team` (team games
+  get pocket and flank picks). Picks come from the map type (open, hybrid, closed, water) and the civs'
+  strengths in the tech trees. When the community stats file
+  ([aoe2-guide](https://aoe2-guide.vercel.app/data)) is recent, real ladder win rates are shown next to
+  the picks. Without a map it lists the current ranked pool, found from recent ladder games on
+  aoe2companion.
 - `?lastgame <player> [1v1|team]` - A player's last game from aoe2companion: map, civs, ratings and the
   result, with a `?matchup` suggestion for 1v1s
 
@@ -246,7 +254,7 @@ AoE2_ChatBot/
 ├── bot/
 │   ├── discord_bot.py        # Bot setup, slash command sync, error handling
 │   ├── commands.py           # Commands + background update task
-│   ├── learn_commands.py     # ?vs, ?matchup, ?quiz, ?lastgame
+│   ├── learn_commands.py     # ?vs, ?matchup, ?map, ?quiz, ?lastgame
 │   ├── formatting.py         # Cards for civs, units and counters
 │   ├── learn_formatting.py   # Cards for the learning commands
 │   ├── hub_bridge.py         # Answers web chat (Bot Hub) with the same commands
@@ -256,6 +264,7 @@ AoE2_ChatBot/
 │   ├── retriever.py          # Name matching, aliases, autocomplete
 │   ├── insights.py           # Fully upgraded lines, civ counters, 1v1 math, matchups
 │   ├── gameplan.py           # ?matchup game plans: opening, Castle Age, late game
+│   ├── maps.py               # ?map: map types, civ picks, ranked pool, win rates
 │   ├── quiz.py               # Quiz questions + spaced repetition (SQLite)
 │   └── players.py            # aoe2companion player lookups
 ├── tests/                    # pytest suite (offline + live-data tests)

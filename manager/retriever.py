@@ -5,6 +5,7 @@ from rapidfuzz import fuzz, process, utils
 
 from manager.data_manager import DataManager
 from manager.gameplan import GamePlanner
+from manager.maps import MapPicker
 from manager.insights import UNIT_TYPE_TECHS, Insights  # noqa: F401 (UNIT_TYPE_TECHS re-exported)
 
 # Community shorthand -> official in-game name. Targets are checked against the live
@@ -127,6 +128,7 @@ class DataRetriever:
         self.fuzzy_threshold = fuzzy_threshold
         self.insights = Insights(self.data_manager)
         self.planner = GamePlanner(self.data_manager, self.insights)
+        self.map_picker = MapPicker(self.data_manager, self.planner)
 
     # ------------------------------------------------------------------
     # Name matching
@@ -253,6 +255,14 @@ class DataRetriever:
 
     def suggest_buildings(self, current):
         return self.suggest(self.get_all_buildings(), current)
+
+    def suggest_maps(self, current):
+        return self.suggest(self.map_picker.known_maps(), current)
+
+    def match_map(self, name, extra_names=()):
+        """Closest map name among the known map profiles and extra names, or None."""
+        choices = list(dict.fromkeys(self.map_picker.known_maps() + list(extra_names)))
+        return self._match(name, choices, {})
 
     # ------------------------------------------------------------------
     # Lookups

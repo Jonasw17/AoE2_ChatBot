@@ -1,8 +1,8 @@
 """
 Player lookups via the free aoe2companion API (https://www.aoe2companion.com).
 
-This is the only feature that depends on a third party: if their API changes or is down,
-?lastgame says so and everything else keeps working. Calls are blocking; run them in a
+If their API changes or is down, ?lastgame says so and everything else keeps working
+(?map also uses aoe2companion, for the ranked map pool; see manager/maps.py). Calls are blocking; run them in a
 worker thread from async code.
 """
 import time

@@ -1,6 +1,6 @@
 """
-Learning commands: ?vs (1v1 calculator), ?matchup (civ vs civ), ?quiz (spaced repetition)
-and ?lastgame (your last match via aoe2companion).
+Learning commands: ?vs (1v1 calculator), ?matchup (civ vs civ), ?map (civ picks per map),
+?quiz (spaced repetition) and ?lastgame (your last match via aoe2companion).
 """
 import asyncio
 import logging
@@ -10,15 +10,17 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.learn_formatting import (lastgame_embed, matchup_embed, quiz_question_embed,
-                                  quiz_result_embed, quiz_stats_embed, vs_embed)
+from bot.learn_formatting import (lastgame_embed, map_embed, map_pool_embed, matchup_embed,
+                                  quiz_question_embed, quiz_result_embed, quiz_stats_embed, vs_embed)
 from config import Config
+from manager.maps import MapSources, map_key
 from manager.players import PlayerLookup, PlayerLookupError
 from manager.quiz import CATEGORIES, LETTERS, Quiz
 
 log = logging.getLogger(__name__)
 
 LEADERBOARDS = {'1v1': 'rm_1v1', 'team': 'rm_team', 'ew': 'ew_1v1'}
+MAP_LADDERS = {'1v1': '1v1', 'team': 'team', 'tg': 'team', 'teams': 'team'}
 
 
 def _retriever(interaction):
@@ -43,6 +45,16 @@ async def vs_autocomplete(interaction, current):
 async def civ_autocomplete(interaction, current):
     retriever = _retriever(interaction)
     return _choices(retriever.suggest_civs(current)) if retriever else []
+
+
+async def map_autocomplete(interaction, current):
+    retriever = _retriever(interaction)
+    if not retriever:
+        return []
+    head, _, last = current.rpartition(' ')
+    if head and last.lower() in MAP_LADDERS:
+        return _choices([current])
+    return _choices(retriever.suggest_maps(current))
 
 
 async def quiz_autocomplete(interaction, current):
@@ -150,6 +162,8 @@ class LearningCommands(commands.Cog):
         db_path = Config.QUIZ_DB_PATH or os.path.join(Config.DATA_CACHE_DIR, 'quiz.sqlite3')
         self.quiz = Quiz(retriever, db_path)
         self.players = PlayerLookup(user_agent=Config.PLAYER_API_USER_AGENT)
+        self.maps = MapSources(user_agent=Config.PLAYER_API_USER_AGENT, stats_url=Config.MAP_STATS_URL,
+                               stats_max_age_days=Config.MAP_STATS_MAX_AGE_DAYS)
 
     # ------------------------------------------------------------------
     # ?vs
@@ -181,6 +195,44 @@ class LearningCommands(commands.Cog):
             await ctx.send(f"Could not find one or both civilizations. Use `{Config.COMMAND_PREFIX}civs`.")
             return
         await ctx.send(embed=matchup_embed(report, Config.COMMAND_PREFIX))
+
+    # ------------------------------------------------------------------
+    # ?map
+    # ------------------------------------------------------------------
+
+    @commands.hybrid_command(name="map")
+    @app_commands.describe(query="A map, optionally followed by team: arabia, black forest team. "
+                                 "Empty: the current ranked pool")
+    @app_commands.autocomplete(query=map_autocomplete)
+    async def map_command(self, ctx, *, query: str = ''):
+        """Best civs for a ranked map, 1v1 or team.  Usage: ?map arabia"""
+        await ctx.defer()
+        words = query.split()
+        ladder = '1v1'
+        if words and words[-1].lower() in MAP_LADDERS:
+            ladder = MAP_LADDERS[words.pop().lower()]
+        name = ' '.join(words)
+        picker = self.retriever.map_picker
+
+        if not name:
+            solo, team = await asyncio.gather(asyncio.to_thread(self.maps.ranked_pool, '1v1'),
+                                              asyncio.to_thread(self.maps.ranked_pool, 'team'))
+            pools = {'1v1': solo, 'team': team}
+            await ctx.send(embed=map_pool_embed(pools, picker.profile_for, Config.COMMAND_PREFIX))
+            return
+
+        descriptions = await asyncio.to_thread(self.maps.map_descriptions) or {}
+        matched = self.retriever.match_map(name, [n for n, _ in descriptions.values()])
+        if not matched:
+            await ctx.send(f"I don't know a map called **{discord.utils.escape_markdown(name)}**. "
+                           f"`{Config.COMMAND_PREFIX}map` lists the current ranked maps.")
+            return
+        description = descriptions.get(map_key(matched), (matched, ''))[1]
+        profile = picker.profile_for(matched, description)
+        picks = picker.picks(profile, ladder)
+        stats = await asyncio.to_thread(self.maps.win_rates, profile['name'], ladder)
+        await ctx.send(embed=map_embed(profile, picks, ladder, stats, Config.COMMAND_PREFIX,
+                                       civ_names=self.retriever.get_all_civs()))
 
     # ------------------------------------------------------------------
     # ?quiz

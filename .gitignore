@@ -50,3 +50,6 @@ Thumbs.db
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Bot Hub uploads saved by hub_client (cleaned after 3 days)
+hub_files/

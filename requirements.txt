@@ -9,3 +9,6 @@ rapidfuzz>=3.0.0
 
 # Utilities
 python-dotenv>=1.0.0
+
+# Reading .aoe2record replays (?analyze); manager/replays/header.py patches its header parser
+mgz>=1.8.51

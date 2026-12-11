@@ -22,7 +22,7 @@ def test_slash_commands_have_autocomplete():
 def test_learning_cog_registers_commands():
     from bot.learn_commands import LearningCommands
     names = {command.name for command in LearningCommands.__cog_commands__}
-    assert {'vs', 'matchup', 'map', 'quiz', 'lastgame'} <= names
+    assert {'vs', 'matchup', 'map', 'analyze', 'quiz', 'lastgame'} <= names
 
 
 def test_slash_command_texts_fit_discord_limits():

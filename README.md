@@ -11,7 +11,8 @@ A Discord bot that provides information about AoE2 DE civilizations, units, tech
 - Unit counters from the game's own "Strong vs. / Weak vs." text, plus every unit that deals bonus damage to it,
   or only the counters your civ can build (`?counter knight britons`)
 - Learning tools: a 1v1 calculator (`?vs`), civ-vs-civ game plans (`?matchup`), civ picks per ranked map
-  (`?map`), a spaced-repetition quiz (`?quiz`) and your last game from aoe2companion (`?lastgame`)
+  (`?map`), replay analysis (`?analyze`), a spaced-repetition quiz (`?quiz`) and your last game from
+  aoe2companion (`?lastgame`)
 - Technology and building information
 - Compare two civilizations
 - Prefix commands (`?civ Britons`) **and** slash commands (`/civ`) with autocomplete
@@ -51,7 +52,7 @@ Optional settings:
 | Setting | Default | What it does |
 |---|---|---|
 | `COMMAND_PREFIX` | `?` | Prefix for text commands |
-| `BOT_ADMIN_IDS` | | Comma-separated user IDs allowed to run admin commands (server admins always can) |
+| `BOT_ADMIN_IDS` | | Comma-separated user IDs allowed to run admin commands (server admins always can); they also get a DM when replays fall back to backup mode |
 | `UPDATE_CHECK_MINUTES` | `60` | How often to check aoe2techtree for new data (minimum 5) |
 | `UPDATE_CHANNEL_ID` | | Channel(s) where the bot announces new patches; comma-separated for several servers |
 | `GITHUB_TOKEN` | | Optional; raises the GitHub API limit. Not needed for normal use |
@@ -59,7 +60,7 @@ Optional settings:
 | `DATA_CACHE_DIR` | `data` | Where downloaded data is stored |
 | `FUZZY_MATCH_THRESHOLD` | `80` | How strict name matching is, 0-100 |
 | `QUIZ_DB_PATH` | `data/quiz.sqlite3` | Where quiz progress is stored |
-| `PLAYER_API_USER_AGENT` | `aoe2-discord-bot` | User-Agent for the aoe2companion API (`?lastgame`, `?map`); they ask for your project's URL |
+| `PLAYER_API_USER_AGENT` | `aoe2-discord-bot` | User-Agent for the aoe2companion API (`?lastgame`, `?map`, `?analyze`); they ask for your project's URL |
 | `MAP_STATS_URL` | aoe2-guide `ranked_data.json` | Community stats file with per-map civ win rates for `?map` |
 | `MAP_STATS_MAX_AGE_DAYS` | `30` | `?map` hides win rates older than this |
 | `HUB_URL` / `HUB_TOKEN` | | Connect to a Bot Hub web page (see below) |
@@ -112,8 +113,30 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
   ([aoe2-guide](https://aoe2-guide.vercel.app/data)) is recent, real ladder win rates are shown next to
   the picks. Without a map it lists the current ranked pool, found from recent ladder games on
   aoe2companion.
+- `?analyze` + a replay file - Age-up times, opening, build order, Castle Age and Imperial army, eco
+  upgrades, villagers and APM for every player, and for 1v1s how it compares to the `?matchup` plan.
+  Attach the `.aoe2record` (or the `.zip` you download from aoe2companion), or give a match:
+  `?analyze 526959250` or an aoe2companion match link downloads the replay from the game's servers
+  (they keep them for a few weeks). On the web chat, sending a replay file on its own analyses it.
 - `?lastgame <player> [1v1|team]` - A player's last game from aoe2companion: map, civs, ratings and the
   result, with a `?matchup` suggestion for 1v1s
+
+#### When a game update breaks replays
+
+Game updates sometimes change the replay format. Replays are read in three steps:
+
+1. **Patched parser** (`manager/replays/header.py`): our copy of mgz's header parser, fixed for the
+   newest game versions.
+2. **mgz** as installed: picks up fixes when mgz releases them (`pip install -U mgz`).
+3. **Backup mode**: if neither can read the header, the game actions (age-ups, build order, army,
+   APM) are still read, and names, civs and the map come from aoe2companion when the file name holds
+   the match id. The card says it's in backup mode and the bot DMs the `BOT_ADMIN_IDS` once per game
+   version.
+
+To fix the patched parser, run `python scripts/replay_debug.py <replay>` on a new replay. It shows
+which header section fails and the bytes around it; the fix is usually an extra string or a few
+bytes to skip behind a `save >= <version>` check in that section (see the `PATCH 68.9` comments).
+Then raise `PATCHED_UP_TO` and test with `AOE2_TEST_REPLAY=<replay> pytest tests/test_replays.py`.
 
 ### Technologies and Buildings
 
@@ -198,7 +221,8 @@ HUB_TOKEN=<the same token>
 ```
 
 Leave both empty to turn it off. The connection reconnects by itself and works even when
-Discord is down. Admin commands (`?updatedata`) only work in Discord.
+Discord is down. Admin commands (`?updatedata`) only work in Discord. Files sent in the web chat
+reach commands as `ctx.attachments` (used by `?analyze`); the page shows an attach button for this bot.
 
 ### Running on Raspberry Pi / Linux without Docker
 
@@ -254,7 +278,7 @@ AoE2_ChatBot/
 ├── bot/
 │   ├── discord_bot.py        # Bot setup, slash command sync, error handling
 │   ├── commands.py           # Commands + background update task
-│   ├── learn_commands.py     # ?vs, ?matchup, ?map, ?quiz, ?lastgame
+│   ├── learn_commands.py     # ?vs, ?matchup, ?map, ?analyze, ?quiz, ?lastgame
 │   ├── formatting.py         # Cards for civs, units and counters
 │   ├── learn_formatting.py   # Cards for the learning commands
 │   ├── hub_bridge.py         # Answers web chat (Bot Hub) with the same commands
@@ -266,9 +290,12 @@ AoE2_ChatBot/
 │   ├── gameplan.py           # ?matchup game plans: opening, Castle Age, late game
 │   ├── maps.py               # ?map: map types, civ picks, ranked pool, win rates
 │   ├── quiz.py               # Quiz questions + spaced repetition (SQLite)
-│   └── players.py            # aoe2companion player lookups
+│   ├── players.py            # aoe2companion player lookups and replay downloads
+│   └── replays/              # ?analyze: header.py (patched mgz header parser), reader.py
+│                             # (patched -> mgz -> backup), analysis.py (ages, openings, armies)
 ├── tests/                    # pytest suite (offline + live-data tests)
 ├── scripts/diagnose_data.py  # Print the structure of the cached data.json
+├── scripts/replay_debug.py   # Find where a game update broke the replay header parser
 ├── .github/workflows/        # Daily test run against the latest upstream data
 └── data/                     # Downloaded data cache (auto-created, not in git)
 ```

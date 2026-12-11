@@ -13,6 +13,8 @@ import requests
 API_ROOT = 'https://data.aoe2companion.com/api'
 SITE_ROOT = 'https://www.aoe2companion.com'
 TIMEOUT = 10
+REPLAY_URL = 'https://aoe.ms/replay/'
+REPLAY_TIMEOUT = 30
 CACHE_SECONDS = 60
 
 
@@ -83,6 +85,41 @@ class PlayerLookup:
             params['leaderboard_ids'] = leaderboard
         matches = self._get('matches', params).get('matches') or []
         return matches[0] if matches else None
+
+    def match(self, match_id):
+        """One match by id (players with civs, slots, ratings and results), or None."""
+        try:
+            return self._get(f'matches/{int(match_id)}', {})
+        except (TypeError, ValueError):
+            return None
+        except PlayerLookupError as e:
+            cause = e.__cause__
+            response = getattr(cause, 'response', None)
+            if isinstance(cause, requests.HTTPError) and response is not None and response.status_code in (400, 404):
+                return None     # no such match
+            raise
+
+    def download_replay(self, match_id, profile_ids, max_bytes):
+        """The replay of a match (zip bytes) from the official replay server, or None when no
+        player's replay is available. Tries each player, since only recorded games are stored."""
+        for profile_id in profile_ids:
+            try:
+                response = self.session.get(REPLAY_URL, params={'gameId': int(match_id), 'profileId': int(profile_id)},
+                                            timeout=REPLAY_TIMEOUT, stream=True)
+                if response.status_code != 200:
+                    continue
+                chunks, size = [], 0
+                for chunk in response.iter_content(256 * 1024):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise PlayerLookupError('the replay is too big')
+                    chunks.append(chunk)
+                data = b''.join(chunks)
+                if data[:2] == b'PK':
+                    return data
+            except requests.RequestException as e:
+                raise PlayerLookupError(f'the replay server is not answering ({type(e).__name__})') from e
+        return None
 
     @staticmethod
     def summarize(match, profile_id):

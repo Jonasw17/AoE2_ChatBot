@@ -8,7 +8,10 @@ or the web.
 """
 import inspect
 import logging
+import typing
 from types import SimpleNamespace
+
+import discord
 
 from bot.help import ADMIN_ONLY, SECTIONS, _signature, _split_doc, build_command_embed, build_overview_embed
 from bot.hub_client import HubClient
@@ -44,9 +47,10 @@ class _Typing:
 class HubContext:
     """Just enough of commands.Context for the AoE2 commands: send(), defer(), typing()."""
 
-    def __init__(self, bot, hub_user='web'):
+    def __init__(self, bot, hub_user='web', attachments=None):
         self.bot = bot
         self.hub_user = hub_user      # identifies the web visitor (quiz progress)
+        self.attachments = list(attachments or [])   # hub files: .name .size .type, await read()
         self.prefix = Config.COMMAND_PREFIX
         self.clean_prefix = Config.COMMAND_PREFIX
         self.author = SimpleNamespace(id=0, name='web', guild_permissions=None)
@@ -103,15 +107,22 @@ def _split_args(rest, count):
     return words, rest
 
 
+def _is_attachment(param):
+    """A discord.Attachment parameter: filled from uploaded files, never from text."""
+    annotation = param.annotation
+    return annotation is discord.Attachment or discord.Attachment in typing.get_args(annotation)
+
+
 def bind_arguments(command, rest):
     """Map 'Britons Franks' onto the callback's parameters like discord.py's prefix parser.
+    File parameters are skipped; commands read hub files from ctx.attachments.
 
     Returns (args, kwargs), or None when a required argument is missing.
     """
     params = list(inspect.signature(command.callback).parameters.values())
     if params and params[0].name == 'self':
         params = params[1:]
-    params = params[1:]   # ctx
+    params = [p for p in params[1:] if not _is_attachment(p)]   # [1:]: ctx
     positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     keyword_only = [p for p in params if p.kind == p.KEYWORD_ONLY]
 
@@ -187,9 +198,14 @@ class HubBridge:
                 return message[len(prefix):].lstrip()
         return message
 
-    async def on_message(self, message, user):
+    async def on_message(self, message, user, attachments=None):
+        """Answer one hub message. The hub client passes attachments (files people attached)
+        when the hub supports them; a replay sent without a command is analysed."""
         prefix = Config.COMMAND_PREFIX
-        body = self._strip_prefix(message)
+        body = self._strip_prefix(message or '')
+        if not body and any(getattr(a, 'name', '').lower().endswith(('.aoe2record', '.zip'))
+                            for a in attachments or []):
+            body = 'analyze'
         name, _, rest = body.partition(' ')
         name = name.lower()
 
@@ -213,7 +229,7 @@ class HubBridge:
         args, kwargs = bound
 
         hub_user = str((user or {}).get('id') or (user or {}).get('name') or 'web')[:64]
-        ctx = HubContext(self.bot, hub_user)
+        ctx = HubContext(self.bot, hub_user, attachments)
         if command.cog is not None:
             await command.callback(command.cog, ctx, *args, **kwargs)
         else:

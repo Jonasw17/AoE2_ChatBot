@@ -1,4 +1,4 @@
-"""Embeds for the learning commands: ?vs, ?matchup, ?map, ?quiz, ?lastgame."""
+"""Embeds for the learning commands: ?vs, ?matchup, ?map, ?analyze, ?quiz, ?lastgame."""
 import math
 
 import discord
@@ -8,6 +8,7 @@ from manager.gameplan import plural
 from manager.insights import UNIT_TYPE_TECHS
 from manager.maps import STYLE_LABELS, WATER_LABELS, MapSources, map_key
 from manager.quiz import CATEGORIES, INTERVALS, LETTERS
+from manager.replays.analysis import clock
 
 GREEN, RED, QUIZ_COLOR = 0x2ECC71, 0xE74C3C, 0x9B59B6
 
@@ -268,6 +269,111 @@ def map_pool_embed(pools, profile_for, prefix='?'):
         embed.description = ("Couldn't load the current map pool from aoe2companion. "
                              f"You can still ask for any map: `{prefix}map arabia`.")
     embed.set_footer(text=f"{prefix}map <map> for civ picks  ·  {prefix}map <map> team for team games")
+    return embed
+
+
+# ----------------------------------------------------------------------
+# ?analyze
+# ----------------------------------------------------------------------
+
+REPLAY_COLOR = 0x1ABC9C
+# DE player colours by colour id (0 = blue)
+COLOR_EMOJI = ['🔵', '🔴', '🟢', '🟡', '🩵', '🟣', '⚪', '🟠']
+
+
+def _player_title(player):
+    color = player.get('color_id')
+    dot = COLOR_EMOJI[color] + ' ' if isinstance(color, int) and 0 <= color < len(COLOR_EMOJI) else ''
+    parts = [f"{dot}{player['name']}"]
+    if player.get('civ'):
+        parts.append(player['civ'])
+    if player.get('rating'):
+        parts.append(str(player['rating']))
+    trophy = ' 🏆' if player.get('winner') else ''
+    return '  ·  '.join(parts) + trophy
+
+
+def _units(counter, count=4):
+    return ', '.join(f"{name} ×{amount}" for name, amount in counter.most_common(count))
+
+
+def _ages_line(ages):
+    reached = [f"{age} {clock(ages[age][1])}" for age in ('Feudal', 'Castle', 'Imperial') if age in ages]
+    return ' · '.join(reached) or 'stayed in Dark Age'
+
+
+def _player_value(player, detailed):
+    lines = [f"**Ages:** {_ages_line(player['ages'])}"]
+    if player.get('opening_label'):
+        lines.append(f"**Opening:** {player['opening_label']}")
+    if player['castle_army']:
+        lines.append(f"**Castle Age army:** {_units(player['castle_army'], 3)}")
+    if player['imperial_army']:
+        lines.append(f"**Imperial army:** {_units(player['imperial_army'], 3)}")
+    if not player['castle_army'] and not player['imperial_army'] and player['army']:
+        lines.append(f"**Army:** {_units(player['army'], 3)}")
+    if detailed and player['build_order']:
+        steps = ' · '.join(f"{clock(t)} {name}" for t, name in player['build_order'])
+        lines.append(f"**Build order:** {_short(steps, 420)}")
+    if detailed and player['eco']:
+        eco = sorted(player['eco'], key=lambda item: item[1])
+        lines.append("**Eco upgrades:** " + _short(' · '.join(f"{name} {clock(t)}" for name, t in eco), 260))
+    lines.append(f"**Villagers:** {player['villagers']}  ·  **APM:** {player['apm']}")
+    return '\n'.join(lines)[:1024]
+
+
+def _plan_lines(checks, prefix):
+    lines = []
+    for check in checks:
+        mark = '✅' if check['opening_matches'] else '❌'
+        line = (f"{mark} **{check['name']}** ({check['civ']} vs {check['enemy_civ']}) opened "
+                f"{check['opening_label'] or 'with nothing clear'}; the plan says {check['planned_label']}")
+        if check['castle_planned']:
+            mark = '✅' if check['castle_matches'] else '❌'
+            played = ', '.join(check['castle_played']) or 'little army'
+            line += f"\n{mark} Castle Age: {played}; the plan says {check['castle_planned']}"
+        lines.append(line)
+    lines.append(f"`{prefix}matchup {checks[0]['civ'].lower()} {checks[0]['enemy_civ'].lower()}` for the full plan")
+    return '\n'.join(lines)[:1024]
+
+
+def analysis_embed(report, prefix='?'):
+    players = report['players']
+    if len(players) == 2:
+        title = f"📼 {players[0]['name']} vs {players[1]['name']}"
+    else:
+        title = f"📼 {len(players)}-player game"
+    embed = discord.Embed(title=title[:256], color=REPLAY_COLOR)
+
+    lines = []
+    where = f"🗺️ **{report['map']}**  ·  " if report['map'] else ''
+    lines.append(f"{where}⏱️ {clock(report['duration'])}")
+    winners = [p['name'] for p in players if p.get('winner')]
+    if winners:
+        lines.append(f"🏆 **{', '.join(winners)}** won")
+    resigned = [f"{p['name']} at {clock(p['resigned'])}" for p in players if p.get('resigned') is not None]
+    if resigned:
+        lines.append(f"🏳️ Resigned: {', '.join(resigned)}")
+    embed.description = '\n'.join(lines)
+
+    detailed = len(players) <= 2
+    for player in players[:8]:
+        embed.add_field(name=_player_title(player)[:256], value=_player_value(player, detailed), inline=False)
+    if report['plan_check']:
+        embed.add_field(name='🧭 Compared to the ?matchup plan', value=_plan_lines(report['plan_check'], prefix),
+                        inline=False)
+
+    version = f"game version {report['save_version']}" if report['save_version'] else 'unknown game version'
+    if report['source'] == 'backup':
+        source = f"⚠️ Backup mode: the replay parser doesn't support this {version} yet"
+        source += (", so names and civs come from aoe2companion" if report.get('match_info')
+                   else ", so names, civs and the map are unknown")
+    elif report['source'] == 'mgz':
+        source = f"Read with mgz ({version})"
+    else:
+        source = f"Read with the patched parser ({version})"
+    embed.set_footer(text=f"{source}  ·  Age-ups = click + research time  ·  Queued units include "
+                          f"cancelled ones")
     return embed
 
 

@@ -1,26 +1,51 @@
 """
 Learning commands: ?vs (1v1 calculator), ?matchup (civ vs civ), ?map (civ picks per map),
-?quiz (spaced repetition) and ?lastgame (your last match via aoe2companion).
+?analyze (replay analysis), ?quiz (spaced repetition) and ?lastgame (your last match via aoe2companion).
 """
 import asyncio
 import logging
 import os
+from typing import Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.learn_formatting import (lastgame_embed, map_embed, map_pool_embed, matchup_embed,
+from bot.learn_formatting import (analysis_embed, lastgame_embed, map_embed, map_pool_embed, matchup_embed,
                                   quiz_question_embed, quiz_result_embed, quiz_stats_embed, vs_embed)
 from config import Config
 from manager.maps import MapSources, map_key
 from manager.players import PlayerLookup, PlayerLookupError
 from manager.quiz import CATEGORIES, LETTERS, Quiz
+from manager.replays.analysis import ReplayAnalyzer, apply_match_info
+from manager.replays.reader import MATCH_ID, MAX_REPLAY_BYTES, ReplayError, read_replay
 
 log = logging.getLogger(__name__)
 
 LEADERBOARDS = {'1v1': 'rm_1v1', 'team': 'rm_team', 'ew': 'ew_1v1'}
 MAP_LADDERS = {'1v1': '1v1', 'team': 'team', 'tg': 'team', 'teams': 'team'}
+REPLAY_EXTENSIONS = ('.aoe2record', '.zip')
+ANALYZE_TIMEOUT = 60
+
+
+def _file_name(attachment):
+    """Discord attachments have .filename, Bot Hub attachments have .name."""
+    return getattr(attachment, 'filename', None) or getattr(attachment, 'name', '') or ''
+
+
+def replay_files(ctx, replay=None):
+    """Attached files that look like replays: the slash option, the message's files on Discord,
+    or the files sent with a Bot Hub message."""
+    files = [replay] if replay else []
+    message = getattr(ctx, 'message', None)
+    files += list(getattr(message, 'attachments', None) or [])
+    files += list(getattr(ctx, 'attachments', None) or [])
+    seen, result = set(), []
+    for file in files:
+        if id(file) not in seen and _file_name(file).lower().endswith(REPLAY_EXTENSIONS):
+            seen.add(id(file))
+            result.append(file)
+    return result
 
 
 def _retriever(interaction):
@@ -162,6 +187,8 @@ class LearningCommands(commands.Cog):
         db_path = Config.QUIZ_DB_PATH or os.path.join(Config.DATA_CACHE_DIR, 'quiz.sqlite3')
         self.quiz = Quiz(retriever, db_path)
         self.players = PlayerLookup(user_agent=Config.PLAYER_API_USER_AGENT)
+        self.analyzer = ReplayAnalyzer(retriever.data_manager, retriever.planner)
+        self._warned_versions = set()
         self.maps = MapSources(user_agent=Config.PLAYER_API_USER_AGENT, stats_url=Config.MAP_STATS_URL,
                                stats_max_age_days=Config.MAP_STATS_MAX_AGE_DAYS)
 
@@ -233,6 +260,91 @@ class LearningCommands(commands.Cog):
         stats = await asyncio.to_thread(self.maps.win_rates, profile['name'], ladder)
         await ctx.send(embed=map_embed(profile, picks, ladder, stats, Config.COMMAND_PREFIX,
                                        civ_names=self.retriever.get_all_civs()))
+
+    # ------------------------------------------------------------------
+    # ?analyze
+    # ------------------------------------------------------------------
+
+    @commands.hybrid_command(name="analyze", aliases=["analyse", "replay"])
+    @app_commands.describe(replay="Your .aoe2record replay, or the .zip from aoe2companion",
+                           match="Or an aoe2companion match link or match id")
+    async def analyze(self, ctx, replay: Optional[discord.Attachment] = None, *, match: str = ''):
+        """Analyse a replay: age-ups, build order, army, eco and the matchup plan.  Usage: ?analyze 526959250"""
+        await ctx.defer()
+        prefix = Config.COMMAND_PREFIX
+        files = replay_files(ctx, replay)
+        match_id = MATCH_ID.search(match or '')
+        try:
+            if files:
+                file = files[0]
+                if (getattr(file, 'size', 0) or 0) > MAX_REPLAY_BYTES:
+                    await ctx.send(f"That file is too big for a replay (max {MAX_REPLAY_BYTES // 2**20} MB).")
+                    return
+                data, filename = await file.read(), _file_name(file)
+            elif match_id:
+                data = await self._download_replay(ctx, int(match_id.group(1)))
+                if data is None:
+                    return
+                filename = f'AgeIIDE_Replay_{match_id.group(1)}.zip'
+            else:
+                await ctx.send(f"Attach a replay (`.aoe2record`, or the `.zip` from aoe2companion) to "
+                               f"`{prefix}analyze`, or give a match: `{prefix}analyze 526959250` or an "
+                               f"aoe2companion match link.")
+                return
+            parsed = await asyncio.wait_for(asyncio.to_thread(read_replay, data, filename), ANALYZE_TIMEOUT)
+        except ReplayError as e:
+            await ctx.send(f"Couldn't read that replay: {e}.")
+            return
+        except asyncio.TimeoutError:
+            await ctx.send("Reading that replay took too long.")
+            return
+        except PlayerLookupError as e:
+            await ctx.send(f"Can't get that replay right now: {e}.")
+            return
+
+        info = None
+        if parsed.match_id:
+            try:
+                info = await asyncio.to_thread(self.players.match, parsed.match_id)
+            except PlayerLookupError:
+                info = None     # the replay alone is enough
+        apply_match_info(parsed, info)
+        report = self.analyzer.analyze(parsed, match_info=bool(info))
+        if parsed.source == 'backup':
+            await self._warn_admins(parsed)
+        await ctx.send(embed=analysis_embed(report, prefix))
+
+    async def _download_replay(self, ctx, match_id):
+        """Replay bytes for an aoe2companion match id, or None after telling the user why not."""
+        info = await asyncio.to_thread(self.players.match, match_id)
+        if not info:
+            await ctx.send(f"No match **{match_id}** on aoe2companion.")
+            return None
+        profiles = [p.get('profileId') for team in info.get('teams') or [] for p in team.get('players') or []
+                    if p.get('profileId')]
+        data = await asyncio.to_thread(self.players.download_replay, match_id, profiles, MAX_REPLAY_BYTES)
+        if data is None:
+            await ctx.send("That match has no replay on the game's servers (they keep them for a few "
+                           "weeks, and only when the game was recorded). Attach the `.aoe2record` instead.")
+        return data
+
+    async def _warn_admins(self, replay):
+        """Tell the bot admins once per game version that the replay parser needs a patch."""
+        version = replay.save_version
+        if version in self._warned_versions:
+            return
+        self._warned_versions.add(version)
+        message = (f"⚠️ The replay parser can't read the header of game version **{version}** "
+                   f"({replay.game_version}) yet, so ?analyze runs in backup mode.\n"
+                   f"Run `python scripts/replay_debug.py <replay>` on a replay to find the change and "
+                   f"patch `manager/replays/header.py`.\nError: `{replay.header_error[:300]}`")
+        log.warning("Replay parser can't read game version %s: %s", version, replay.header_error)
+        for admin_id in Config.BOT_ADMIN_IDS:
+            try:
+                user = self.bot.get_user(admin_id) or await self.bot.fetch_user(admin_id)
+                await user.send(message)
+            except Exception:       # noqa: BLE001 - a DM that can't be sent shouldn't break ?analyze
+                log.exception("Couldn't DM bot admin %s about the replay parser", admin_id)
 
     # ------------------------------------------------------------------
     # ?quiz

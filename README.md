@@ -136,7 +136,7 @@ Game updates sometimes change the replay format. Replays are read in three steps
 To fix the patched parser, attach a new replay to `?replaydebug` (or give it a match id), or run
 `python scripts/replay_debug.py <replay>`; both give the same report. It shows
 which header section fails and the bytes around it; the fix is usually an extra string or a few
-bytes to skip behind a `save >= <version>` check in that section (see the `PATCH 68.9` comments).
+bytes to skip behind a `save >= <version>` check in that section (see the `PATCH` comments).
 Then raise `PATCHED_UP_TO` and test with `AOE2_TEST_REPLAY=<replay> pytest tests/test_replays.py`.
 
 ### Technologies and Buildings

@@ -3,8 +3,9 @@ Replay header parser: a patched copy of mgz/fast/header.py.
 
 mgz (https://github.com/happyleavesaoc/aoc-mgz, MIT licence, below) reads .aoe2record files.
 Game patches sometimes change the header layout before mgz is updated. This copy is ours to fix:
-when a new game version breaks it, run `python scripts/replay_debug.py <replay>` to see where it
-stops, add a `save >= <new version>` branch, and raise PATCHED_UP_TO. Every change from upstream is
+when a new game version breaks it, attach a replay to ?replaydebug (or run
+`python scripts/replay_debug.py <replay>`) to see where it stops, add a `save >= <new version>`
+branch, and raise PATCHED_UP_TO. Every change from upstream is
 marked with "PATCH". The body (the players' actions) is read with mgz itself; that part rarely
 changes.
 
@@ -44,6 +45,28 @@ from mgz.util import get_version, unpack, Version, as_hex
 
 # The newest save version these patches were checked against (game update of Dec 2026)
 PATCHED_UP_TO = 68.9
+# PATCH: the two layout changes below are in every 68.0 and 68.9 replay. Upstream reads up to 66.3;
+# for the versions in between (no replays left to check) the bytes themselves say which layout it is.
+NEW_LAYOUT_FROM = 68.0
+LAST_UPSTREAM = 66.3
+DE_STRING = b'\x60\x0a'
+UNIX_TIME = (1_500_000_000, 2_500_000_000)
+
+
+def _peek(data, size):
+    start = data.tell()
+    peeked = data.read(size)
+    data.seek(start)
+    return peeked
+
+
+def _has_new_layout(save, detected):
+    """PATCH: True from NEW_LAYOUT_FROM on, False up to upstream's last version, else `detected()`."""
+    if save >= NEW_LAYOUT_FROM:
+        return True
+    if save <= LAST_UPSTREAM:
+        return False
+    return detected()
 
 PLAYER_END = b'\xff\xff\xff\xff\xff\xff\xff\xff.\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0b'
 ZLIB_WBITS = -15
@@ -505,8 +528,8 @@ def parse_de(data, version, save, skip=False):
             data.read(8)
         if save >= 64.3:
             data.read(4)
-        if save >= 68.9:
-            de_string(data)  # PATCH 68.9: an extra (empty) string ends each player block
+        if _has_new_layout(save, lambda: _peek(data, 2) == DE_STRING):
+            de_string(data)  # PATCH 68.0: an extra (empty) string ends each player block
 
         players.append(dict(
             number=number,
@@ -592,8 +615,13 @@ def parse_de(data, version, save, skip=False):
         data.read(8)
         if save >= 37:
             timestamp, x = unpack('<II', data)
-        if save >= 68.9:
-            data.read(8)  # PATCH 68.9: 8 more bytes (a timestamp and 4 zero bytes) end the DE block
+            # PATCH 68.0: a new 4-byte value took this spot; the timestamp follows (+ 4 zero bytes)
+            def moved_timestamp():
+                tail = _peek(data, 8)
+                return (len(tail) == 8 and UNIX_TIME[0] <= struct.unpack('<I', tail[:4])[0] <= UNIX_TIME[1]
+                        and tail[4:] == b'\x00' * 4)
+            if _has_new_layout(save, moved_timestamp):
+                timestamp, x = unpack('<II', data)
     rms_mod_id = None
     rms_filename = None
     for s in strings:

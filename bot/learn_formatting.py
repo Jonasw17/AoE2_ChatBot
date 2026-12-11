@@ -408,11 +408,17 @@ def replay_debug_embed(report, prefix='?'):
         embed.add_field(name=f"Bytes around {failure['pos']:,}",
                         value=(f"before:```\n{failure['before']}\n```at:```\n{failure['at']}\n```"
                                f"{marker}")[:1024], inline=False)
-        embed.add_field(name="How to fix", value=(
-            f"In `{failure['stage']}` of `manager/replays/header.py`, add the new field behind "
-            f"`if save >= {report['save_version']}:` (often an extra `de_string(data)` or "
-            f"`data.read(n)`), like the `PATCH 68.9` lines. Then set `PATCHED_UP_TO = "
-            f"{report['save_version']}` and check again."), inline=False)
+        save = report['save_version']
+        if report['newer']:
+            fix = (f"In `{failure['stage']}` of `manager/replays/header.py`, add the new field behind "
+                   f"`if save >= {save}:` (often an extra `de_string(data)` or `data.read(n)`), like the "
+                   f"`PATCH 68.0` lines. Then set `PATCHED_UP_TO = {save}` and check again.")
+        else:
+            fix = (f"This replay is older than the patches ({report['patched_up_to']}), so it isn't a new "
+                   f"field: a version check in `{failure['stage']}` of `manager/replays/header.py` has the "
+                   f"wrong bounds for save {save} (a field read too early or skipped). Look for the "
+                   f"`save >=` / `> save` checks around this point. Leave `PATCHED_UP_TO` as it is.")
+        embed.add_field(name="How to fix", value=fix, inline=False)
 
     body = report['body']
     embed.add_field(name="Game actions (backup mode)", inline=False, value=(

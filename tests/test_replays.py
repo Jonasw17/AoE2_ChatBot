@@ -179,6 +179,10 @@ def test_replay_debug_embed():
     assert 'parse_hd' in text and '+17 bytes' in text and 'save >= 69.1' in text
     assert len(broken) <= 6000 and all(len(f.value) <= 1024 for f in broken.fields)
     assert 'FAILED in parse_hd' in format_text(_debug_report(failure))
+    older = _debug_report(failure)
+    older.update(save_version=67.2, newer=False)
+    hint = str(replay_debug_embed(older).to_dict())
+    assert 'older than the patches' in hint and 'PATCHED_UP_TO = 67.2' not in hint
 
 
 def test_diagnose_rejects_other_files():
@@ -236,3 +240,15 @@ def test_replay_debug_finds_the_broken_section(monkeypatch):
     assert report['failure']['stage'] == 'parse_lobby'
     assert [s[0] for s in report['stages']][-1] == 'parse_scenario'
     assert len(replay_debug_embed(report)) <= 6000
+
+
+@pytest.mark.skipif(not os.getenv('AOE2_TEST_REPLAY'), reason='set AOE2_TEST_REPLAY to a replay file')
+def test_layout_is_detected_from_the_bytes(monkeypatch):
+    """Versions between upstream mgz and 68.0 (e.g. 67.2) pick the header layout from the bytes."""
+    with open(os.environ['AOE2_TEST_REPLAY'], 'rb') as handle:
+        data = handle.read()
+    expected = [(p.name, p.civ) for p in read_replay(data, 'r.zip').players]
+    monkeypatch.setattr(patched_header, 'NEW_LAYOUT_FROM', 99)
+    monkeypatch.setattr(patched_header, 'LAST_UPSTREAM', 0)
+    replay = read_replay(data, 'r.zip')
+    assert replay.source == 'patched' and [(p.name, p.civ) for p in replay.players] == expected

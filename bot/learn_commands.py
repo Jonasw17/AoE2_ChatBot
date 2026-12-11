@@ -175,7 +175,7 @@ class LearningCommands(commands.Cog):
     @app_commands.describe(civ1="Your civilization", civ2="The opponent's civilization")
     @app_commands.autocomplete(civ1=civ_autocomplete, civ2=civ_autocomplete)
     async def matchup(self, ctx, civ1: str, *, civ2: str):
-        """What each civ has over the other.  Usage: ?matchup Britons Franks"""
+        """Game plan vs a civ: opening, Castle Age and late-game army.  Usage: ?matchup Britons Franks"""
         report = self.retriever.get_matchup(civ1, civ2)
         if not report:
             await ctx.send(f"Could not find one or both civilizations. Use `{Config.COMMAND_PREFIX}civs`.")

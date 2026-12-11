@@ -4,6 +4,7 @@ import re
 from rapidfuzz import fuzz, process, utils
 
 from manager.data_manager import DataManager
+from manager.gameplan import GamePlanner
 from manager.insights import UNIT_TYPE_TECHS, Insights  # noqa: F401 (UNIT_TYPE_TECHS re-exported)
 
 # Community shorthand -> official in-game name. Targets are checked against the live
@@ -125,6 +126,7 @@ class DataRetriever:
         )
         self.fuzzy_threshold = fuzzy_threshold
         self.insights = Insights(self.data_manager)
+        self.planner = GamePlanner(self.data_manager, self.insights)
 
     # ------------------------------------------------------------------
     # Name matching
@@ -380,7 +382,7 @@ class DataRetriever:
         return {'a': a, 'b': b, 'duel': self.insights.duel(a, b)}
 
     def get_matchup(self, civ1_name, civ2_name):
-        """Both civs' info plus what each one has over the other."""
+        """A game plan for civ1 against civ2, plus what each civ has over the other."""
         civ1, civ2 = self.get_civ_info(civ1_name), self.get_civ_info(civ2_name)
         if not civ1 or not civ2:
             return None
@@ -394,6 +396,7 @@ class DataRetriever:
                                   'weak_vs': unit.get('Description_Info', {}).get('weak_vs', [])})
             report[key] = units
         report['civ1'], report['civ2'] = civ1, civ2
+        report['plan'] = self.planner.plan(civ1['name'], civ2['name'])
         return report
 
     @staticmethod

@@ -106,7 +106,7 @@ def test_bridge_quiz_buttons_and_learning_commands(bridge):
     assert '1' in stats[0]['embed']['description']
 
     assert ask('?vs knight vs halberdier')[0]['embed']['title'] == 'Knight  vs  Halberdier'
-    assert ask('?matchup britons franks')[0]['embed']['title'] == 'Britons  vs  Franks'
+    assert ask('?matchup britons franks')[0]['embed']['title'] == 'Britons  vs  Franks: game plan'
     assert 'Britons' in ask('?counter knight britons')[0]['embed']['title']
     assert 'I need two units' in ask('?vs knight')[0]['text']
 

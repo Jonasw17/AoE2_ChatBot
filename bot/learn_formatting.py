@@ -4,6 +4,8 @@ import math
 import discord
 
 from bot.formatting import civ_color, civ_type_line, cost_str, unit_style
+from manager.gameplan import plural
+from manager.insights import UNIT_TYPE_TECHS
 from manager.quiz import CATEGORIES, INTERVALS, LETTERS
 
 GREEN, RED, QUIZ_COLOR = 0x2ECC71, 0xE74C3C, 0x9B59B6
@@ -98,46 +100,89 @@ def vs_embed(report, prefix='?'):
     return embed
 
 
-def _edge_lines(edges, other_name):
-    lines = []
-    for edge in edges[:8]:
-        mine = f" *(no {edge['missing'][0]})*" if not edge['full'] and edge['missing'] else ''
-        lines.append(f"**{edge['best']}**{mine}  ·  {other_name}: {edge['other']}")
-    return '\n'.join(lines) or 'Nothing the other civ lacks'
+def _short(text, limit=110):
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+
+
+def _army_names(*armies):
+    return ' + '.join(plural(a['name']) for a in armies if a)
+
+
+def _bullets(lines, limit=4):
+    return '\n'.join(f"• {_short(line)}" for line in lines[:limit])
+
+
+def _plan_fields(embed, plan):
+    opening, castle, imperial = plan['opening'], plan['castle'], plan['imperial']
+
+    lines = [f"**{opening['label']}**", _bullets(opening['why'], 3)]
+    if opening.get('answer'):
+        lines.append(f"👀 They'll likely open **{opening['enemy_label']}**: {opening['answer']}")
+    for label, answer in opening['enemy_alternatives']:
+        lines.append(f"↪ If they go {label} instead: {answer}")
+    embed.add_field(name='1️⃣ Opening (Feudal Age)', value='\n'.join(l for l in lines if l)[:1024],
+                    inline=False)
+
+    if castle['core']:
+        lines = [f"**{_army_names(castle['core'], castle['support'])}**", _bullets(castle['why'])]
+        embed.add_field(name='2️⃣ Transition (Castle Age)', value='\n'.join(l for l in lines if l)[:1024],
+                        inline=False)
+
+    if imperial['core']:
+        lines = [f"**{_army_names(imperial['core'], imperial['support'])}**"]
+        extras = []
+        if imperial['trash']:
+            extras.append(f"Trash: {plural(imperial['trash']['name'])}")
+        if imperial['siege']:
+            extras.append(f"Siege: {imperial['siege']}")
+        if extras:
+            lines.append('  ·  '.join(extras))
+        lines.append(_bullets(imperial['why']))
+        for avoid in imperial['avoid']:
+            lines.append(f"⚠️ Don't mass {plural(avoid['name'])}: their {plural(avoid['counter'])} "
+                         f"counter them")
+        embed.add_field(name='3️⃣ Late game (Imperial Age)', value='\n'.join(l for l in lines if l)[:1024],
+                        inline=False)
+
+
+def _expected_line(plan, enemy_name):
+    steps = [plan['opening']['enemy_label']]
+    if plan['castle']['enemy']:
+        steps.append(plural(plan['castle']['enemy'][0]['name']))
+    if plan['imperial']['enemy']:
+        steps.append(_army_names(*plan['imperial']['enemy']))
+    return f"🔮 **{enemy_name} usually go:** {' → '.join(steps)}"
 
 
 def matchup_embed(report, prefix='?'):
     civ1, civ2 = report['civ1'], report['civ2']
     n1, n2 = civ1['name'], civ2['name']
-    embed = discord.Embed(title=f"{n1}  vs  {n2}", color=civ_color(civ1.get('civ_type')))
-    type_lines = [f"**{n1}:** {civ_type_line(civ1.get('civ_type')) or '-'}",
-                  f"**{n2}:** {civ_type_line(civ2.get('civ_type')) or '-'}"]
-    embed.description = '\n'.join(type_lines)
+    embed = discord.Embed(title=f"{n1}  vs  {n2}: game plan", color=civ_color(civ1.get('civ_type')))
+    lines = [f"**You ({n1}):** {civ_type_line(civ1.get('civ_type')) or '-'}",
+             f"**Enemy ({n2}):** {civ_type_line(civ2.get('civ_type')) or '-'}"]
+    plan = report.get('plan')
+    if plan:
+        lines.append(_expected_line(plan, n2))
+    embed.description = '\n'.join(lines)
 
-    embed.add_field(name=f"💪 Where {n1} is stronger", value=_edge_lines(report['civ1_edge'], n2)[:1024],
-                    inline=False)
-    embed.add_field(name=f"💪 Where {n2} is stronger", value=_edge_lines(report['civ2_edge'], n1)[:1024],
-                    inline=False)
+    if plan:
+        _plan_fields(embed, plan)
 
-    lacks = []
-    if report['civ1_lacks']:
-        lacks.append(f"**{n1}:** {', '.join(report['civ1_lacks'])}")
-    if report['civ2_lacks']:
-        lacks.append(f"**{n2}:** {', '.join(report['civ2_lacks'])}")
-    if lacks:
-        embed.add_field(name='❌ Missing upgrades the other civ has', value='\n'.join(lacks)[:1024],
-                        inline=False)
+    # land only: the plan doesn't cover water
+    edges = []
+    for name, key in ((n1, 'civ1_edge'), (n2, 'civ2_edge')):
+        best = [e['best'] for e in report[key] if e['building'] != 'Dock'][:5]
+        if best:
+            edges.append(f"**{name}:** {', '.join(best)}")
+    for name, key in ((n1, 'civ1_lacks'), (n2, 'civ2_lacks')):
+        lacks = [t for t in report[key] if t not in UNIT_TYPE_TECHS['Ship']]
+        if lacks:
+            edges.append(f"**{name} lack:** {', '.join(lacks[:6])}")
+    if edges:
+        embed.add_field(name='💪 Tech tree edges', value='\n'.join(edges)[:1024], inline=False)
 
-    uniques = []
-    for civ_name, units in ((n1, report['civ1_unique']), (n2, report['civ2_unique'])):
-        for unit in units:
-            weak = f": weak vs {', '.join(unit['weak_vs'])}" if unit['weak_vs'] else ''
-            uniques.append(f"**{unit['name']}** ({civ_name}){weak}")
-    if uniques:
-        embed.add_field(name='⭐ Unique units to watch', value='\n'.join(uniques)[:1024], inline=False)
-
-    embed.set_footer(text=f"{prefix}counter <unit> {n2.lower()} for counters  ·  "
-                          f"{prefix}vs <unit> {n1.lower()} vs <unit> {n2.lower()} to test a fight")
+    embed.set_footer(text=f"Built from tech trees, civ bonuses and unit counters, not a pro build "
+                          f"order  ·  {prefix}vs <unit> {n1.lower()} vs <unit> {n2.lower()} to test a fight")
     return embed
 
 

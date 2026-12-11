@@ -6,6 +6,7 @@ import pytest
 from bot.learn_formatting import (lastgame_embed, matchup_embed, quiz_question_embed,
                                   quiz_result_embed, quiz_stats_embed, vs_embed)
 from bot.formatting import civ_embed, counter_embed
+from manager.gameplan import FAMILIES, OPENING_VS, OPENING_WHY, OPENINGS, plural
 from manager.insights import UNIT_TYPE_TECHS, UPGRADE_EFFECTS, Insights
 from manager.players import PlayerLookup
 from manager.quiz import CATEGORIES, INTERVALS, WRONG_RETRY, ProgressStore, Quiz
@@ -216,6 +217,55 @@ def test_matchup(live_retriever):
     for _ in range(25):
         c1, c2 = rng.sample(civs, 2)
         assert _embed_size(matchup_embed(live_retriever.get_matchup(c1, c2))) <= 6000, (c1, c2)
+
+
+@pytest.mark.network
+def test_game_plan(live_retriever):
+    plan = live_retriever.get_matchup('britons', 'franks')['plan']
+    assert plan['opening']['key'] == 'archers'          # Foot Archer civ
+    assert plan['opening']['enemy_label'] == 'Scouts'   # Cavalry civ
+    assert plan['castle']['core']['name'] == 'Crossbowman'
+    assert plan['imperial']['core']['name'] == 'Elite Longbowman'
+    # something in the late-game army has to deal with their Paladins
+    assert plan['imperial']['support']['family'] in FAMILIES['knights']['beats'] | {'halbs', 'camels', 'monks'}
+
+    franks = live_retriever.get_matchup('franks', 'britons')['plan']
+    assert franks['opening']['key'] == 'scouts'
+    assert franks['imperial']['core']['name'] == 'Paladin'
+
+    # Mesoamerican civs have no Stable: no Scouts or Knights in their plan
+    mayans = live_retriever.get_matchup('mayans', 'aztecs')['plan']
+    assert mayans['opening']['key'] != 'scouts'
+    assert all(a['family'] not in ('scouts', 'knights') for a in
+               (mayans['castle']['core'], mayans['imperial']['core'], mayans['imperial']['support']) if a)
+
+
+@pytest.mark.network
+def test_game_plan_every_civ(live_retriever):
+    """Every civ gets a full plan against every other civ, with units it can train."""
+    dm = live_retriever.data_manager
+    civs = live_retriever.get_all_civs()
+    for civ in civs:
+        for enemy in civs:
+            plan = live_retriever.planner.plan(civ, enemy)
+            assert plan['opening']['key'] in OPENINGS, (civ, enemy)
+            assert plan['castle']['core'] and plan['imperial']['core'], (civ, enemy)
+            for army in (plan['castle']['core'], plan['imperial']['core'], plan['imperial']['support']):
+                if army:
+                    unit_id = dm._snapshot.indexes['Unit'][army['name'].lower()][1]
+                    assert civ in dm.get_unit_availability(unit_id)['available'], (civ, army['name'])
+
+
+def test_game_plan_tables():
+    assert set(OPENING_VS) == set(OPENINGS)
+    for (mine, theirs), text in OPENING_WHY.items():
+        assert OPENING_VS[mine].get(theirs), (mine, theirs, text)
+    known = set(FAMILIES) | {'siege'}
+    for family in FAMILIES.values():
+        assert family['beats'] <= known
+    assert plural('Crossbowman') == 'Crossbowmen'
+    assert plural('Knight') == 'Knights'
+    assert plural('Elite Skirmisher') == 'Elite Skirmishers'
 
 
 @pytest.mark.network

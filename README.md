@@ -10,7 +10,7 @@ A Discord bot that provides information about AoE2 DE civilizations, units, tech
 - Civ-specific unit lookups: `?unit arbalester britons` shows whether Britons get it and which upgrades they miss
 - Unit counters from the game's own "Strong vs. / Weak vs." text, plus every unit that deals bonus damage to it,
   or only the counters your civ can build (`?counter knight britons`)
-- Learning tools: a 1v1 calculator (`?vs`), civ matchups (`?matchup`), a spaced-repetition quiz (`?quiz`)
+- Learning tools: a 1v1 calculator (`?vs`), civ-vs-civ game plans (`?matchup`), a spaced-repetition quiz (`?quiz`)
   and your last game from aoe2companion (`?lastgame`)
 - Technology and building information
 - Compare two civilizations
@@ -96,8 +96,11 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
   cost-effective, e.g. `?vs knight vs halberdier`. With civs, their blacksmith upgrades and Bloodlines
   are applied: `?vs paladin franks vs halberdier britons`. Civ bonuses, unique techs and micro aren't
   counted.
-- `?matchup <civ1> <civ2>` - Where each civ is stronger (fully upgraded lines the other lacks), missing
-  key upgrades, and the unique units to watch, e.g. `?matchup britons franks`
+- `?matchup <your civ> <enemy civ>` - A game plan against that civ: the Feudal Age opening (and what to
+  do if they open differently), the Castle Age transition, and the Imperial Age army with trash units
+  and siege, e.g. `?matchup britons franks`. Built from the tech trees, civ bonuses and unit counters,
+  so it follows patches; it's a solid plan, not a pro build order. Also lists the tech tree edges of
+  both civs.
 - `?quiz [civs|counters|units]` - Multiple-choice questions generated from the game data. Wrong answers
   come back within minutes, right ones after longer and longer breaks (spaced repetition).
   `?quiz stats` shows your progress and what to practice.
@@ -252,6 +255,7 @@ AoE2_ChatBot/
 │   ├── data_manager.py       # Download, validate, cache and parse the game data
 │   ├── retriever.py          # Name matching, aliases, autocomplete
 │   ├── insights.py           # Fully upgraded lines, civ counters, 1v1 math, matchups
+│   ├── gameplan.py           # ?matchup game plans: opening, Castle Age, late game
 │   ├── quiz.py               # Quiz questions + spaced repetition (SQLite)
 │   └── players.py            # aoe2companion player lookups
 ├── tests/                    # pytest suite (offline + live-data tests)

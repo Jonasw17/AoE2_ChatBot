@@ -12,12 +12,14 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.learn_formatting import (analysis_embed, lastgame_embed, map_embed, map_pool_embed, matchup_embed,
-                                  quiz_question_embed, quiz_result_embed, quiz_stats_embed, vs_embed)
+                                  quiz_question_embed, quiz_result_embed, quiz_stats_embed, replay_debug_embed,
+                                  vs_embed)
 from config import Config
 from manager.maps import MapSources, map_key
 from manager.players import PlayerLookup, PlayerLookupError
 from manager.quiz import CATEGORIES, LETTERS, Quiz
 from manager.replays.analysis import ReplayAnalyzer, apply_match_info
+from manager.replays.debug import diagnose
 from manager.replays.reader import MATCH_ID, MAX_REPLAY_BYTES, ReplayError, read_replay
 
 log = logging.getLogger(__name__)
@@ -271,35 +273,16 @@ class LearningCommands(commands.Cog):
     async def analyze(self, ctx, replay: Optional[discord.Attachment] = None, *, match: str = ''):
         """Analyse a replay: age-ups, build order, army, eco and the matchup plan.  Usage: ?analyze 526959250"""
         await ctx.defer()
-        prefix = Config.COMMAND_PREFIX
-        files = replay_files(ctx, replay)
-        match_id = MATCH_ID.search(match or '')
+        loaded = await self._replay_upload(ctx, replay, match, 'analyze')
+        if loaded is None:
+            return
         try:
-            if files:
-                file = files[0]
-                if (getattr(file, 'size', 0) or 0) > MAX_REPLAY_BYTES:
-                    await ctx.send(f"That file is too big for a replay (max {MAX_REPLAY_BYTES // 2**20} MB).")
-                    return
-                data, filename = await file.read(), _file_name(file)
-            elif match_id:
-                data = await self._download_replay(ctx, int(match_id.group(1)))
-                if data is None:
-                    return
-                filename = f'AgeIIDE_Replay_{match_id.group(1)}.zip'
-            else:
-                await ctx.send(f"Attach a replay (`.aoe2record`, or the `.zip` from aoe2companion) to "
-                               f"`{prefix}analyze`, or give a match: `{prefix}analyze 526959250` or an "
-                               f"aoe2companion match link.")
-                return
-            parsed = await asyncio.wait_for(asyncio.to_thread(read_replay, data, filename), ANALYZE_TIMEOUT)
+            parsed = await asyncio.wait_for(asyncio.to_thread(read_replay, *loaded), ANALYZE_TIMEOUT)
         except ReplayError as e:
             await ctx.send(f"Couldn't read that replay: {e}.")
             return
         except asyncio.TimeoutError:
             await ctx.send("Reading that replay took too long.")
-            return
-        except PlayerLookupError as e:
-            await ctx.send(f"Can't get that replay right now: {e}.")
             return
 
         info = None
@@ -312,7 +295,50 @@ class LearningCommands(commands.Cog):
         report = self.analyzer.analyze(parsed, match_info=bool(info))
         if parsed.source == 'backup':
             await self._warn_admins(parsed)
-        await ctx.send(embed=analysis_embed(report, prefix))
+        await ctx.send(embed=analysis_embed(report, Config.COMMAND_PREFIX))
+
+    @commands.hybrid_command(name="replaydebug", aliases=["replaycheck"])
+    @app_commands.describe(replay="The .aoe2record replay, or the .zip from aoe2companion",
+                           match="Or an aoe2companion match link or match id")
+    async def replaydebug(self, ctx, replay: Optional[discord.Attachment] = None, *, match: str = ''):
+        """For after a game update: where the replay parser breaks, to patch it.  Usage: ?replaydebug 526959250"""
+        await ctx.defer()
+        loaded = await self._replay_upload(ctx, replay, match, 'replaydebug')
+        if loaded is None:
+            return
+        try:
+            report = await asyncio.wait_for(asyncio.to_thread(diagnose, *loaded), ANALYZE_TIMEOUT)
+        except ReplayError as e:
+            await ctx.send(f"Couldn't read that replay: {e}.")
+            return
+        except asyncio.TimeoutError:
+            await ctx.send("Checking that replay took too long.")
+            return
+        await ctx.send(embed=replay_debug_embed(report, Config.COMMAND_PREFIX))
+
+    async def _replay_upload(self, ctx, replay, match, command):
+        """(bytes, filename) of the attached replay, or of the match's replay downloaded from the
+        game's servers; None after telling the user why not."""
+        prefix = Config.COMMAND_PREFIX
+        files = replay_files(ctx, replay)
+        match_id = MATCH_ID.search(match or '')
+        if files:
+            file = files[0]
+            if (getattr(file, 'size', 0) or 0) > MAX_REPLAY_BYTES:
+                await ctx.send(f"That file is too big for a replay (max {MAX_REPLAY_BYTES // 2**20} MB).")
+                return None
+            return await file.read(), _file_name(file)
+        if match_id:
+            try:
+                data = await self._download_replay(ctx, int(match_id.group(1)))
+            except PlayerLookupError as e:
+                await ctx.send(f"Can't get that replay right now: {e}.")
+                return None
+            return (data, f'AgeIIDE_Replay_{match_id.group(1)}.zip') if data is not None else None
+        await ctx.send(f"Attach a replay (`.aoe2record`, or the `.zip` from aoe2companion) to "
+                       f"`{prefix}{command}`, or give a match: `{prefix}{command} 526959250` or an "
+                       f"aoe2companion match link.")
+        return None
 
     async def _download_replay(self, ctx, match_id):
         """Replay bytes for an aoe2companion match id, or None after telling the user why not."""
@@ -336,8 +362,9 @@ class LearningCommands(commands.Cog):
         self._warned_versions.add(version)
         message = (f"⚠️ The replay parser can't read the header of game version **{version}** "
                    f"({replay.game_version}) yet, so ?analyze runs in backup mode.\n"
-                   f"Run `python scripts/replay_debug.py <replay>` on a replay to find the change and "
-                   f"patch `manager/replays/header.py`.\nError: `{replay.header_error[:300]}`")
+                   f"Attach a replay to `{Config.COMMAND_PREFIX}replaydebug` (or run "
+                   f"`python scripts/replay_debug.py <replay>`) to find the change, then patch "
+                   f"`manager/replays/header.py`.\nError: `{replay.header_error[:300]}`")
         log.warning("Replay parser can't read game version %s: %s", version, replay.header_error)
         for admin_id in Config.BOT_ADMIN_IDS:
             try:

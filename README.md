@@ -133,7 +133,8 @@ Game updates sometimes change the replay format. Replays are read in three steps
    the match id. The card says it's in backup mode and the bot DMs the `BOT_ADMIN_IDS` once per game
    version.
 
-To fix the patched parser, run `python scripts/replay_debug.py <replay>` on a new replay. It shows
+To fix the patched parser, attach a new replay to `?replaydebug` (or give it a match id), or run
+`python scripts/replay_debug.py <replay>`; both give the same report. It shows
 which header section fails and the bytes around it; the fix is usually an extra string or a few
 bytes to skip behind a `save >= <version>` check in that section (see the `PATCH 68.9` comments).
 Then raise `PATCHED_UP_TO` and test with `AOE2_TEST_REPLAY=<replay> pytest tests/test_replays.py`.
@@ -149,6 +150,8 @@ Then raise `PATCHED_UP_TO` and test with `AOE2_TEST_REPLAY=<replay> pytest tests
 - `?datainfo` - Data version, counts, and when it was last downloaded/checked
 - `?checkupdates` - Check GitHub for new data now (downloads it if there is any)
 - `?updatedata` - Force a full re-download (admin only)
+- `?replaydebug` + a replay file (or a match id) - After a game update: where the replay parser breaks,
+  with the bytes around it, to patch `manager/replays/header.py` (see "When a game update breaks replays" above)
 
 ### Other
 
@@ -292,7 +295,8 @@ AoE2_ChatBot/
 │   ├── quiz.py               # Quiz questions + spaced repetition (SQLite)
 │   ├── players.py            # aoe2companion player lookups and replay downloads
 │   └── replays/              # ?analyze: header.py (patched mgz header parser), reader.py
-│                             # (patched -> mgz -> backup), analysis.py (ages, openings, armies)
+│                             # (patched -> mgz -> backup), analysis.py (ages, openings, armies),
+│                             # debug.py (?replaydebug: where a game update breaks the parser)
 ├── tests/                    # pytest suite (offline + live-data tests)
 ├── scripts/diagnose_data.py  # Print the structure of the cached data.json
 ├── scripts/replay_debug.py   # Find where a game update broke the replay header parser

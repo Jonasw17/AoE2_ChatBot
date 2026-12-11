@@ -12,7 +12,7 @@ SECTIONS = [
     ("⚔️ Units", ["units", "unit", "counter"]),
     ("🎓 Learn", ["vs", "matchup", "map", "analyze", "quiz", "lastgame"]),
     ("📜 Technologies & Buildings", ["techs", "tech", "buildings", "building"]),
-    ("🔄 Game Data", ["patch", "datainfo", "checkupdates", "updatedata"]),
+    ("🔄 Game Data", ["patch", "datainfo", "checkupdates", "updatedata", "replaydebug"]),
     ("ℹ️ Other", ["commands", "info", "ping", "help"]),
 ]
 

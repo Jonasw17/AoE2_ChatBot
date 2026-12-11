@@ -13,9 +13,11 @@ import pytest
 
 from bot.hub_bridge import HubBridge, bind_arguments
 from bot.learn_commands import LearningCommands, replay_files
-from bot.learn_formatting import analysis_embed
+from bot.learn_formatting import analysis_embed, replay_debug_embed
 from manager.replays import reader
+from manager.replays import header as patched_header
 from manager.replays.analysis import ReplayAnalyzer, apply_match_info, clock, decide_winners
+from manager.replays.debug import diagnose, format_text
 from manager.replays.reader import Event, Player, Replay, ReplayError, read_replay, unpack_upload
 
 
@@ -125,6 +127,8 @@ def test_analyze_takes_files_not_text():
     by_name = {c.name: c for c in LearningCommands.__cog_commands__}
     assert bind_arguments(by_name['analyze'], '526959250') == ([], {'match': '526959250'})
     assert bind_arguments(by_name['analyze'], '') == ([], {})          # match keeps its default
+    link = 'https://www.aoe2companion.com/match/526959250'
+    assert bind_arguments(by_name['replaydebug'], link) == ([], {'match': link})
 
     replay = SimpleNamespace(filename='game.aoe2record')
     hub_file = SimpleNamespace(name='AgeIIDE_Replay_1.zip')
@@ -154,6 +158,32 @@ def test_hub_routes_a_lone_replay_to_analyze(monkeypatch):
     replies = asyncio.run(bridge.on_message('', {'name': 'web'}, [file]))
     assert seen == {'files': ['game.aoe2record'], 'match': ''}
     assert replies and 'analysed' in str(replies[0])
+
+
+def _debug_report(failure=None):
+    return {'filename': 'r.aoe2record', 'game_version': 'VER 9.5', 'save_version': 69.1,
+            'log_version': 5, 'patched_up_to': 68.9, 'newer': True, 'header_bytes': 9000,
+            'stages': [('parse_de', 16, 1760)], 'failure': failure, 'players': None,
+            'parser': 'backup' if failure else 'patched', 'body': {'actions': 7000, 'minutes': 40.0}}
+
+
+def test_replay_debug_embed():
+    ok = replay_debug_embed(_debug_report())
+    assert 'patched parser' in ok.description and len(ok.fields) == 2
+    failure = {'stage': 'parse_hd', 'start': 1760, 'pos': 1800, 'error': 'AssertionError',
+               'strings': [(1700, 'Ann'), (1750, '')], 'before': '00 ' * 32, 'at': 'ff ' * 64,
+               'next_marker': (1817, 17)}
+    broken = replay_debug_embed(_debug_report(failure))
+    text = str(broken.to_dict())
+    assert 'backup mode' in broken.description and 'newer game version' in broken.description
+    assert 'parse_hd' in text and '+17 bytes' in text and 'save >= 69.1' in text
+    assert len(broken) <= 6000 and all(len(f.value) <= 1024 for f in broken.fields)
+    assert 'FAILED in parse_hd' in format_text(_debug_report(failure))
+
+
+def test_diagnose_rejects_other_files():
+    with pytest.raises(ReplayError):
+        diagnose(b'definitely not a replay' * 10, 'notes.aoe2record')
 
 
 @pytest.mark.network
@@ -190,3 +220,19 @@ def test_real_replay(live_retriever):
     assert len(replay.players) >= 2 and all(p.civ for p in replay.players)
     report = ReplayAnalyzer(live_retriever.data_manager, live_retriever.planner).analyze(replay)
     assert len(analysis_embed(report)) <= 6000
+
+
+@pytest.mark.skipif(not os.getenv('AOE2_TEST_REPLAY'), reason='set AOE2_TEST_REPLAY to a replay file')
+def test_replay_debug_finds_the_broken_section(monkeypatch):
+    with open(os.environ['AOE2_TEST_REPLAY'], 'rb') as handle:
+        data = handle.read()
+    report = diagnose(data, 'replay.aoe2record')
+    assert report['failure'] is None and report['parser'] in ('patched', 'mgz')
+
+    def broken(*args):
+        raise AssertionError('new field')
+    monkeypatch.setattr(patched_header, 'parse_lobby', broken)     # as if an update changed the lobby
+    report = diagnose(data, 'replay.aoe2record')
+    assert report['failure']['stage'] == 'parse_lobby'
+    assert [s[0] for s in report['stages']][-1] == 'parse_scenario'
+    assert len(replay_debug_embed(report)) <= 6000

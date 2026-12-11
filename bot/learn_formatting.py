@@ -365,7 +365,7 @@ def analysis_embed(report, prefix='?'):
 
     version = f"game version {report['save_version']}" if report['save_version'] else 'unknown game version'
     if report['source'] == 'backup':
-        source = f"⚠️ Backup mode: the replay parser doesn't support this {version} yet"
+        source = f"⚠️ Backup mode: the replay parser doesn't support this {version} yet (see {prefix}replaydebug)"
         source += (", so names and civs come from aoe2companion" if report.get('match_info')
                    else ", so names, civs and the map are unknown")
     elif report['source'] == 'mgz':
@@ -374,6 +374,51 @@ def analysis_embed(report, prefix='?'):
         source = f"Read with the patched parser ({version})"
     embed.set_footer(text=f"{source}  ·  Age-ups = click + research time  ·  Queued units include "
                           f"cancelled ones")
+    return embed
+
+
+def replay_debug_embed(report, prefix='?'):
+    """?replaydebug: how far the header parser gets, and the bytes where it stops."""
+    failure = report['failure']
+    ok = failure is None
+    embed = discord.Embed(title="🔧 Replay parser check", color=REPLAY_COLOR if ok else discord.Color.red())
+    lines = [f"Game **{report['game_version']}**, save version **{report['save_version']}**  ·  "
+             f"patched up to {report['patched_up_to']}"]
+    if report['newer']:
+        lines.append("⚠️ This replay is from a newer game version than the patches.")
+    parser = report['parser']
+    lines.append({'patched': f"✅ `{prefix}analyze` reads it with the patched parser.",
+                  'mgz': f"✅ `{prefix}analyze` reads it with mgz (the patched parser fails: patch it or update "
+                         "`PATCHED_UP_TO`)."}.get(parser, f"❌ No parser reads the header: `{prefix}analyze` runs in "
+                                                          "backup mode."))
+    embed.description = '\n'.join(lines)
+
+    stages = [f"✅ `{stage}` bytes {start:,}–{end:,}" for stage, start, end in report['stages']]
+    if failure:
+        stages.append(f"❌ `{failure['stage']}` started at {failure['start']:,}, stopped at "
+                      f"**{failure['pos']:,}**")
+    embed.add_field(name="Header sections", value='\n'.join(stages)[:1024], inline=False)
+
+    if failure:
+        strings = '\n'.join(f"{pos:>9,}: {text!r}" for pos, text in failure['strings']) or 'none'
+        embed.add_field(name="Error", value=f"`{failure['error'][:200] or 'no message'}`", inline=False)
+        embed.add_field(name="Last DE strings before it", value=f"```\n{strings}\n```"[:1024], inline=False)
+        nxt = failure['next_marker']
+        marker = f"\nNext DE string marker (60 0a) at {nxt[0]:,}: **+{nxt[1]} bytes**" if nxt else ''
+        embed.add_field(name=f"Bytes around {failure['pos']:,}",
+                        value=(f"before:```\n{failure['before']}\n```at:```\n{failure['at']}\n```"
+                               f"{marker}")[:1024], inline=False)
+        embed.add_field(name="How to fix", value=(
+            f"In `{failure['stage']}` of `manager/replays/header.py`, add the new field behind "
+            f"`if save >= {report['save_version']}:` (often an extra `de_string(data)` or "
+            f"`data.read(n)`), like the `PATCH 68.9` lines. Then set `PATCHED_UP_TO = "
+            f"{report['save_version']}` and check again."), inline=False)
+
+    body = report['body']
+    embed.add_field(name="Game actions (backup mode)", inline=False, value=(
+        f"❌ {body['error']}" if 'error' in body else
+        f"✅ {body['actions']:,} player actions, {body['minutes']:.0f} min of game time"))
+    embed.set_footer(text=report['filename'] or 'replay')
     return embed
 
 

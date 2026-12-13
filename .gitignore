@@ -53,3 +53,6 @@ htmlcov/
 
 # Bot Hub uploads saved by hub_client (cleaned after 3 days)
 hub_files/
+
+# deploy.sh: keep the container down on purpose
+PAUSED

@@ -4,6 +4,9 @@
 #   ./deploy.sh           deploy only if origin/main has new commits (cron-friendly: silent otherwise)
 #   ./deploy.sh --force   rebuild and restart regardless
 #
+# With no new commits it still starts the container if it is not running (stopped, removed,
+# or left down after a reboot). Create a file named PAUSED here to keep it down on purpose.
+#
 # Cron (every 5 minutes):
 #   */5 * * * * /home/discordbot/AoE2_ChatBot/deploy.sh >> /home/discordbot/AoE2_ChatBot/deploy.log 2>&1
 set -euo pipefail
@@ -17,11 +20,16 @@ else
     compose=(docker-compose)
 fi
 
-git fetch --quiet origin "$BRANCH"
+# A failed fetch (network not up yet) must not skip the running check below.
+git fetch --quiet origin "$BRANCH" || echo "$(date -Is) git fetch failed"
 local_rev="$(git rev-parse HEAD)"
 remote_rev="$(git rev-parse "origin/$BRANCH")"
 
 if [[ "${1:-}" != "--force" && "$local_rev" == "$remote_rev" ]]; then
+    if [[ ! -e PAUSED && -z "$("${compose[@]}" ps -q --status running)" ]]; then
+        echo "$(date -Is) not running: starting it"
+        "${compose[@]}" up -d
+    fi
     exit 0
 fi
 

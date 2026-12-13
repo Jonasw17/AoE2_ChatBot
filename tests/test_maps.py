@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from bot.learn_formatting import map_embed, map_pool_embed
-from manager.maps import (MAP_PROFILES, MapPicker, MapSources, classify_description, map_key)
+from bot.learn_formatting import map_civ_embed, map_embed, map_pool_embed
+from manager.maps import (MAP_PROFILES, MapPicker, MapSources, classify_description, fit_verdict, map_key)
 
 NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
 
@@ -114,6 +114,32 @@ def test_map_embeds_offline():
     assert 'Couldn' in map_pool_embed({}, MapPicker.profile_for).description
 
 
+def test_civ_win_rate_and_verdict():
+    fresh = MapSources.parse_win_rates(_stats_file(NOW), 'Arabia', '1v1', timedelta(days=30), NOW)
+    assert MapSources.civ_win_rate(fresh, 'Franks') == {'games': 1000, 'rate': 0.55, 'rank': 1, 'of': 2}
+    assert MapSources.civ_win_rate(fresh, 'Tiny')['rank'] is None        # too few games to rank
+    assert MapSources.civ_win_rate(fresh, 'Aztecs') is None
+    assert [fit_verdict(r, 50) for r in (1, 10, 30, 45)] == ['Great pick', 'Good pick', 'Average pick',
+                                                              'Weak pick']
+
+
+def test_map_civ_embed_offline():
+    profile = MapPicker.profile_for('Arabia')
+    fit = {'civ': 'Franks', 'roles': [(None, 3, 50)],
+           'components': [{'label': 'Early aggression', 'rank': 2, 'of': 50, 'note': 'Scouts → Knights',
+                           'weight': 1.0},
+                          {'label': 'Late game', 'rank': 45, 'of': 50, 'note': '', 'weight': 0.15}]}
+    fresh = MapSources.parse_win_rates(_stats_file(NOW), 'Arabia', '1v1', timedelta(days=30), NOW)
+    embed = map_civ_embed(profile, fit, '1v1', fresh)
+    assert embed.title == '🗺️ Franks on Arabia (1v1)' and 'Great pick' in embed.description
+    assert '✅ **Early aggression**: #2  ·  Scouts → Knights' in embed.fields[0].value
+    assert '⚠️ **Late game**: #45' in embed.fields[0].value
+    assert '55.0%' in embed.fields[1].value and '#1 of 2' in embed.fields[1].value
+    team = map_civ_embed(profile, dict(fit, roles=[('pocket', 30, 50), ('flank', 4, 50)]), 'team', None)
+    assert 'Great pick** as a team civ' in team.description and '🏹 Flank: #4 of 50' in team.description
+    assert len(team.fields) == 1 and 'No win-rate data' in team.footer.text
+
+
 # ---------------- live data ----------------
 
 @pytest.mark.network
@@ -144,3 +170,34 @@ def test_picks_follow_the_map_type(live_retriever):
     assert set(picker.picks(picker.profile_for('Arabia'), 'team')) == {'pocket', 'flank'}
     # water maps don't split into pocket and flank
     assert 'picks' in picker.picks(picker.profile_for('Islands'), 'team')
+
+
+@pytest.mark.network
+def test_civ_fit(live_retriever):
+    picker = live_retriever.map_picker
+    split = live_retriever.split_map_and_civ
+    assert split('arabia franks') == split('franks arabia') == ('Arabia', 'Franks')
+    assert split('black forest brits') == ('Black Forest', 'Britons')
+    for name in MAP_PROFILES:          # no map name is read as a map plus a civ
+        assert split(name) == (name, None), name
+
+    civs = live_retriever.get_all_civs()
+    for name in ('Arabia', 'Arena', 'Islands', 'Black Forest'):
+        profile = picker.profile_for(name)
+        for ladder in ('1v1', 'team'):
+            top = picker.picks(profile, ladder)
+            fits = {civ: picker.civ_fit(profile, civ, ladder) for civ in civs}
+            for fit in fits.values():
+                assert fit['components'] and all(1 <= rank <= of == len(civs) for _, rank, of in fit['roles'])
+                assert _embed_size(map_civ_embed(profile, fit, ladder, None)) <= 6000
+            # the best picks rank at the top
+            if 'picks' in top and not (profile['water'] < 2 and profile['style'] != 'closed'):
+                assert fits[top['picks'][0]['civ']]['roles'][0][1] == 1
+            if 'pocket' in top:
+                assert dict((r, k) for r, k, _ in fits[top['pocket'][0]['civ']]['roles'])['pocket'] == 1
+    assert picker.civ_fit(picker.profile_for('Arabia'), 'Not a civ') is None
+
+    suggest = live_retriever.suggest_map_query
+    assert suggest('arabia ')[0] == 'arabia team' and 'arabia Franks' in suggest('arabia fr')
+    assert suggest('black forest team az') == ['black forest team Aztecs']
+    assert suggest('ara')[0] == 'Arabia'

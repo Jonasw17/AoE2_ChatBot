@@ -91,6 +91,9 @@ STYLE_WEIGHTS = {
     'closed': {'aggression': 0.1, 'castle': 0.4, 'late': 1.0},
 }
 WATER_WEIGHT = {0: 0.0, 1: 0.6, 2: 1.6}
+# ?map arabia team: the ladder word at the end of a map query
+MAP_LADDERS = {'1v1': '1v1', 'team': 'team', 'tg': 'team', 'teams': 'team'}
+
 STYLE_LABELS = {'open': '🏜️ Open', 'hybrid': '🌳 Hybrid', 'closed': '🧱 Closed'}
 WATER_LABELS = {0: '', 1: ' · 🐟 some water', 2: ' · 🌊 water map'}
 
@@ -99,6 +102,26 @@ POCKET = {'knights', 'camels', 'elephants'}
 FLANK = {'archers': 1.0, 'cav_archers': 1.0, 'eagles': 0.7, 'champions': 0.7}
 NAVAL_WORDS = ('ship', 'dock', 'galley', 'galleon', 'naval', 'navy', 'fishing', 'fish',
                'warship', 'demolition', 'fire galley')
+
+
+# ?map <map> <civ>
+TEAM_ROLE_WEIGHT = 1.2              # the pocket / flank army on land team maps, as in picks()
+MIN_SHOWN_WEIGHT = 0.15             # things a map barely rewards aren't listed
+COMPONENT_LABELS = {'aggression': 'Early aggression', 'castle': 'Castle Age army', 'late': 'Late game',
+                    'naval': 'Navy', 'pocket': 'Pocket army', 'flank': 'Flank army'}
+COMPONENT_NOTE_PREFIX = {'late': 'Late game: ', 'naval': 'Navy: ', 'castle': 'Castle Age '}
+
+
+def fit_verdict(rank, of):
+    """'Great pick' etc. for a rank among all civs."""
+    share = rank / of
+    if share <= 0.12:
+        return 'Great pick'
+    if share <= 0.33:
+        return 'Good pick'
+    if share <= 0.67:
+        return 'Average pick'
+    return 'Weak pick'
 
 
 def classify_description(description):
@@ -272,8 +295,8 @@ class MapPicker:
         notes = strengths['notes']
         if ladder == 'team' and profile['water'] < 2:
             map_weights = {k: v * 0.5 for k, v in weights.items()}
-            pocket = self._ranked(map_weights, strengths, {'pocket': 1.2})[:count - 2]
-            flank = self._ranked(map_weights, strengths, {'flank': 1.2})[:count - 2]
+            pocket = self._ranked(map_weights, strengths, {'pocket': TEAM_ROLE_WEIGHT})[:count - 2]
+            flank = self._ranked(map_weights, strengths, {'flank': TEAM_ROLE_WEIGHT})[:count - 2]
             return {
                 'pocket': [self._pick(c, s, p, notes, 'pocket') for c, (s, p) in pocket],
                 'flank': [self._pick(c, s, p, notes, 'flank') for c, (s, p) in flank],
@@ -282,6 +305,42 @@ class MapPicker:
         if profile['water'] < 2 and profile['style'] != 'closed':
             ranked = self._varied(ranked, notes, count)
         return {'picks': [self._pick(c, s, p, notes) for c, (s, p) in ranked[:count]]}
+
+    def civ_fit(self, profile, civ, ladder='1v1'):
+        """How one civ fits a map: its rank among all civs (per role on land team maps), and
+        where it ranks in each thing the map rewards, most important first.
+        {'civ', 'roles': [(role or None, rank, of)],
+         'components': [{'label', 'rank', 'of', 'note', 'weight'}]}"""
+        strengths = self.strengths()
+        if civ not in strengths['raw']:
+            return None
+        weights = self._weights(profile)
+        if ladder == 'team' and profile['water'] < 2:
+            weights = {k: v * 0.5 for k, v in weights.items()}
+            extras = {role: {role: TEAM_ROLE_WEIGHT} for role in ('pocket', 'flank')}
+        else:
+            extras = {None: None}
+        roles = []
+        for role, extra in extras.items():
+            ranked = self._ranked(weights, strengths, extra)
+            rank = next(i for i, (c, _) in enumerate(ranked) if c == civ) + 1
+            roles.append((role, rank, len(ranked)))
+        if extras.get('pocket'):
+            weights.update(pocket=TEAM_ROLE_WEIGHT, flank=TEAM_ROLE_WEIGHT)
+
+        z, notes = strengths['z'], strengths['notes'][civ]
+        components = []
+        for component, weight in sorted(weights.items(), key=lambda kv: -kv[1]):
+            if weight < MIN_SHOWN_WEIGHT:
+                continue
+            ordered = sorted(z[component], key=lambda c: -z[component][c])
+            note = notes[component]
+            prefix = COMPONENT_NOTE_PREFIX.get(component, '')
+            if note.startswith(prefix):
+                note = note[len(prefix):]
+            components.append({'label': COMPONENT_LABELS[component], 'rank': ordered.index(civ) + 1,
+                               'of': len(ordered), 'note': note, 'weight': weight})
+        return {'civ': civ, 'roles': roles, 'components': components}
 
     @staticmethod
     def _varied(ranked, notes, count, per_opening=3):
@@ -420,10 +479,24 @@ class MapSources:
                 'stale': now - generated_at > max_age}
 
     @staticmethod
-    def best_win_rates(stats, count=5):
-        """Highest win rates with enough games to mean something."""
+    def _counted(stats):
         civs = stats['civs']
         average = statistics.fmean(g for g, _ in civs.values()) if civs else 0
         minimum = max(STATS_MIN_GAMES, 0.3 * average)
-        ranked = sorted(((c, g, r) for c, (g, r) in civs.items() if g >= minimum), key=lambda x: -x[2])
-        return ranked[:count]
+        return sorted(((c, g, r) for c, (g, r) in civs.items() if g >= minimum), key=lambda x: -x[2])
+
+    @classmethod
+    def civ_win_rate(cls, stats, civ):
+        """{'games', 'rate', 'rank', 'of'} for one civ; rank is None when it has too few games
+        to rank, and the whole result None when it has none."""
+        games, rate = stats['civs'].get(map_key(civ), (0, None))
+        if not games:
+            return None
+        ranked = cls._counted(stats)
+        rank = next((i + 1 for i, (c, _, _) in enumerate(ranked) if c == map_key(civ)), None)
+        return {'games': games, 'rate': rate, 'rank': rank, 'of': len(ranked)}
+
+    @classmethod
+    def best_win_rates(cls, stats, count=5):
+        """Highest win rates with enough games to mean something."""
+        return cls._counted(stats)[:count]

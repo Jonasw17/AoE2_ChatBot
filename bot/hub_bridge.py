@@ -31,7 +31,7 @@ SUGGESTERS = {
     'building': 'suggest_buildings',
     'matchup': 'suggest_civs',
     'vs': 'suggest_units',
-    'map': 'suggest_maps',
+    'map': 'suggest_map_query',
 }
 QUIZ_OPTIONS = ['civs', 'counters', 'units', 'stats']
 

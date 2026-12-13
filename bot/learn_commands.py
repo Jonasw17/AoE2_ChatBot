@@ -11,11 +11,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.learn_formatting import (analysis_embed, lastgame_embed, map_embed, map_pool_embed, matchup_embed,
+from bot.learn_formatting import (analysis_embed, lastgame_embed, map_civ_embed, map_embed, map_pool_embed, matchup_embed,
                                   quiz_question_embed, quiz_result_embed, quiz_stats_embed, replay_debug_embed,
                                   vs_embed)
 from config import Config
-from manager.maps import MapSources, map_key
+from manager.maps import MAP_LADDERS, MapSources, map_key
 from manager.players import PlayerLookup, PlayerLookupError
 from manager.quiz import CATEGORIES, LETTERS, Quiz
 from manager.replays.analysis import ReplayAnalyzer, apply_match_info
@@ -25,7 +25,6 @@ from manager.replays.reader import MATCH_ID, MAX_REPLAY_BYTES, ReplayError, read
 log = logging.getLogger(__name__)
 
 LEADERBOARDS = {'1v1': 'rm_1v1', 'team': 'rm_team', 'ew': 'ew_1v1'}
-MAP_LADDERS = {'1v1': '1v1', 'team': 'team', 'tg': 'team', 'teams': 'team'}
 REPLAY_EXTENSIONS = ('.aoe2record', '.zip')
 ANALYZE_TIMEOUT = 60
 
@@ -76,12 +75,7 @@ async def civ_autocomplete(interaction, current):
 
 async def map_autocomplete(interaction, current):
     retriever = _retriever(interaction)
-    if not retriever:
-        return []
-    head, _, last = current.rpartition(' ')
-    if head and last.lower() in MAP_LADDERS:
-        return _choices([current])
-    return _choices(retriever.suggest_maps(current))
+    return _choices(retriever.suggest_map_query(current)) if retriever else []
 
 
 async def quiz_autocomplete(interaction, current):
@@ -230,16 +224,18 @@ class LearningCommands(commands.Cog):
     # ------------------------------------------------------------------
 
     @commands.hybrid_command(name="map")
-    @app_commands.describe(query="A map, optionally followed by team: arabia, black forest team. "
+    @app_commands.describe(query="A map, optionally team and a civ: arabia, black forest team, arabia franks. "
                                  "Empty: the current ranked pool")
     @app_commands.autocomplete(query=map_autocomplete)
     async def map_command(self, ctx, *, query: str = ''):
-        """Best civs for a ranked map, 1v1 or team.  Usage: ?map arabia"""
+        """Best civs for a ranked map, or how one civ does there.  Usage: ?map arabia  or  ?map arabia franks"""
         await ctx.defer()
         words = query.split()
         ladder = '1v1'
         if words and words[-1].lower() in MAP_LADDERS:
             ladder = MAP_LADDERS[words.pop().lower()]
+        elif len(words) > 2 and words[-2].lower() in MAP_LADDERS:      # ?map arabia team franks
+            ladder = MAP_LADDERS[words.pop(-2).lower()]
         name = ' '.join(words)
         picker = self.retriever.map_picker
 
@@ -251,15 +247,19 @@ class LearningCommands(commands.Cog):
             return
 
         descriptions = await asyncio.to_thread(self.maps.map_descriptions) or {}
-        matched = self.retriever.match_map(name, [n for n, _ in descriptions.values()])
+        matched, civ = self.retriever.split_map_and_civ(name, [n for n, _ in descriptions.values()])
         if not matched:
             await ctx.send(f"I don't know a map called **{discord.utils.escape_markdown(name)}**. "
                            f"`{Config.COMMAND_PREFIX}map` lists the current ranked maps.")
             return
         description = descriptions.get(map_key(matched), (matched, ''))[1]
         profile = picker.profile_for(matched, description)
-        picks = picker.picks(profile, ladder)
         stats = await asyncio.to_thread(self.maps.win_rates, profile['name'], ladder)
+        fit = civ and picker.civ_fit(profile, civ, ladder)
+        if fit:
+            await ctx.send(embed=map_civ_embed(profile, fit, ladder, stats, Config.COMMAND_PREFIX))
+            return
+        picks = picker.picks(profile, ladder)
         await ctx.send(embed=map_embed(profile, picks, ladder, stats, Config.COMMAND_PREFIX,
                                        civ_names=self.retriever.get_all_civs()))
 

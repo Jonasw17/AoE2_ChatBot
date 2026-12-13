@@ -104,6 +104,10 @@ def test_bridge_map_command(bridge):
     assert 'Couldn' in ask('?map')[0]['embed']['description']
     assert "don't know a map" in ask('?map qwertyuiop')[0]['text']
     assert '?map Arabia' in bridge.run(bridge.on_suggest('?map ara'))
+    franks = ask('?map arabia team franks')[0]['embed']
+    assert franks['title'] == '🗺️ Franks on Arabia (team)' and 'Pocket' in franks['description']
+    assert ask('?map franks arena')[0]['embed']['title'] == '🗺️ Franks on Arena (1v1)'
+    assert '?map arabia Franks' in bridge.run(bridge.on_suggest('?map arabia fra'))
 
 
 def test_bot_info_lists_commands(bridge):

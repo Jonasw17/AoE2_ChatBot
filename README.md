@@ -107,11 +107,14 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
 - `?quiz [civs|counters|units]` - Multiple-choice questions generated from the game data. Wrong answers
   come back within minutes, right ones after longer and longer breaks (spaced repetition).
   `?quiz stats` shows your progress and what to practice.
-- `?map [map] [team]` - The best civs for a map, e.g. `?map arabia` or `?map black forest team` (team games
-  get pocket and flank picks). Picks come from the map type (open, hybrid, closed, water) and the civs'
-  strengths in the tech trees. When the community stats file
+- `?map [map] [team] [civ]` - The best civs for a map, e.g. `?map arabia` or `?map black forest team` (team
+  games get pocket and flank picks). Picks come from the map type (open, hybrid, closed, water) and the
+  civs' strengths in the tech trees. When the community stats file
   ([aoe2-guide](https://aoe2-guide.vercel.app/data)) is recent, real ladder win rates are shown next to
-  the picks. Without a map it lists the current ranked pool, found from recent ladder games on
+  the picks. Add a civ to ask how good it is on that map: `?map arabia franks` or
+  `?map black forest team britons` gives its rank among all civs (pocket and flank for team games), where
+  it ranks in each thing the map rewards (early aggression, Castle Age army, late game, navy) and its win
+  rate there. Without a map it lists the current ranked pool, found from recent ladder games on
   aoe2companion.
 - `?analyze` + a replay file - Age-up times, opening, build order, Castle Age and Imperial army, eco
   upgrades, villagers and APM for every player, and for 1v1s how it compares to the `?matchup` plan.

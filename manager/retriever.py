@@ -5,7 +5,7 @@ from rapidfuzz import fuzz, process, utils
 
 from manager.data_manager import DataManager
 from manager.gameplan import GamePlanner
-from manager.maps import MapPicker
+from manager.maps import MAP_LADDERS, MapPicker
 from manager.insights import UNIT_TYPE_TECHS, Insights  # noqa: F401 (UNIT_TYPE_TECHS re-exported)
 
 # Community shorthand -> official in-game name. Targets are checked against the live
@@ -258,6 +258,30 @@ class DataRetriever:
 
     def suggest_maps(self, current):
         return self.suggest(self.map_picker.known_maps(), current)
+
+    def suggest_map_query(self, current):
+        """?map suggestions: map names, and once a known map is typed, 'team' and civs after it."""
+        head, _, last = (current or '').rpartition(' ')
+        if head and last.lower() in MAP_LADDERS:
+            return [current]
+        words = head.split()
+        base = ' '.join(words[:-1]) if words and words[-1].lower() in MAP_LADDERS else head
+        if base and base.lower() in {m.lower() for m in self.map_picker.known_maps()}:
+            ladder = [f"{head} team"] if base == head and 'team'.startswith(last.lower()) else []
+            return ladder + [f"{head} {civ}" for civ in self.suggest_civs(last)]
+        return self.suggest_maps(current)
+
+    def split_map_and_civ(self, text, extra_names=()):
+        """'arabia franks' or 'franks arabia' -> ('Arabia', 'Franks'); 'arabia' -> ('Arabia', None).
+        The map is None when it isn't known."""
+        words = (text or '').split()
+        if len(words) > 1:
+            for civ_words, map_words in ((words[-1:], words[:-1]), (words[:1], words[1:])):
+                civ = self._strict_civ(' '.join(civ_words))
+                matched = civ and self.match_map(' '.join(map_words), extra_names)
+                if matched:
+                    return matched, civ
+        return self.match_map(text, extra_names), None
 
     def match_map(self, name, extra_names=()):
         """Closest map name among the known map profiles and extra names, or None."""

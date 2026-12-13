@@ -18,12 +18,31 @@ import time
 from pathlib import Path
 
 from manager.data_manager import _is_available
+from manager.gameplan import CASTLE, FAMILIES, IMPERIAL, NOT_CORE, _counters, plural
+from manager.insights import NOT_NEEDED_FOR_FULL, UNIT_TYPE_TECHS
 
 CATEGORIES = {
     'civs': ('🏰 Civilizations', ['bonus', 'uu', 'ut']),
     'counters': ('⚔️ Counters', ['counter', 'avail']),
     'units': ('📊 Units', ['cost', 'avail']),
+    'matchups': ('🆚 Matchups', ['answer', 'uucounter', 'whocan', 'gap']),
 }
+# ?quiz matchups: the generic armies offered as answers, (Castle Age, Imperial Age) names
+ARMY_NAMES = {
+    'scouts': ('Light Cavalry', 'Hussars'),
+    'knights': ('Knights', 'Cavaliers'),
+    'camels': ('Camel Riders', 'Heavy Camel Riders'),
+    'elephants': ('Battle Elephants', 'Elite Battle Elephants'),
+    'archers': ('Crossbowmen', 'Arbalesters'),
+    'skirms': ('Elite Skirmishers', 'Elite Skirmishers'),
+    'cav_archers': ('Cavalry Archers', 'Heavy Cavalry Archers'),
+    'champions': ('Long Swordsmen', 'Champions'),
+    'halbs': ('Pikemen', 'Halberdiers'),
+    'eagles': ('Eagle Warriors', 'Elite Eagle Warriors'),
+    'hand_cannon': (None, 'Hand Cannoneers'),
+    'monks': ('Monks', 'Monks'),
+}
+AGE_NAMES = {CASTLE: 'Castle Age', IMPERIAL: 'late-game'}
 # seconds until a question is due again, per box after a right answer
 INTERVALS = [60, 10 * 60, 60 * 60, 24 * 3600, 3 * 24 * 3600, 7 * 24 * 3600]
 WRONG_RETRY = 90
@@ -98,6 +117,35 @@ class QuestionBank:
             cache['quiz_units'] = units
         return cache['quiz_units']
 
+    def _main_army(self, civ, age):
+        """The civ's strongest fighting army in an age, as ?matchup sees it."""
+        return next((a for a in self.r.planner.profile(civ)[age] if a['family'] not in NOT_CORE), None)
+
+    @staticmethod
+    def _generic(family, age):
+        return {'family': family, 'name': ARMY_NAMES[family][age == IMPERIAL], 'strong': set(),
+                'weak': set(), 'beats': FAMILIES[family]['beats']}
+
+    def _answers(self, enemy, age):
+        """(generic armies that counter enemy, ones it counters or that don't counter it)."""
+        good, bad, neutral = [], [], []
+        for family, names in ARMY_NAMES.items():
+            if not names[age == IMPERIAL] or family == enemy['family']:
+                continue
+            army = self._generic(family, age)
+            if _counters(army, enemy) and not _counters(enemy, army):
+                good.append(army)
+            elif _counters(enemy, army):
+                bad.append(army)
+            elif not _counters(army, enemy):
+                neutral.append(army)
+        return good, bad, neutral
+
+    @staticmethod
+    def _key_techs():
+        skip = NOT_NEEDED_FOR_FULL | set(UNIT_TYPE_TECHS['Monk'])
+        return sorted({t for techs in UNIT_TYPE_TECHS.values() for t in techs if t not in skip})
+
     def _civ_choices(self, correct, exclude=()):
         others = [c for c in self.dm.get_civ_names() if c != correct and c not in exclude]
         options = self.rng.sample(others, 3) + [correct]
@@ -118,6 +166,14 @@ class QuestionBank:
                 keys.append(f'uu:{civ}')
             if 'ut' in kinds:
                 keys += [f'ut:{civ}:{i}' for i in range(len(info.get('unique_techs', [])))]
+            if 'answer' in kinds:
+                keys += [f'answer:{civ}:{age}' for age in (CASTLE, IMPERIAL)]
+            if 'uucounter' in kinds and any(a['unique'] for a in self.r.planner.profile(civ)[IMPERIAL]):
+                keys.append(f'uucounter:{civ}')
+            if 'whocan' in kinds:
+                keys.append(f'whocan:{civ}')
+            if 'gap' in kinds:
+                keys.append(f'gap:{civ}')
         common = self._common_units()
         civ_count = len(self.dm._snapshot.trees)
         for name, uid, count in common:
@@ -166,7 +222,9 @@ class QuestionBank:
                         f"Unique tech: {tech}")
 
     def _q_counter(self, rest, key):
-        target = rest
+        return self._counter_question(rest, key)
+
+    def _counter_question(self, target, key, prompt=None, label=None):
         sources = self.dm.get_bonus_damage_sources(target)
         common = {name for name, _, _ in self._common_units()}
         good = [(name, e) for e in sources if not e['unique'] for name in e['members'] if name in common]
@@ -181,10 +239,112 @@ class QuestionBank:
         correct, entry = self.rng.choice(good)
         options = self.rng.sample(bad, 3) + [correct]
         self.rng.shuffle(options)
-        return Question(key, f"Which of these deals **bonus damage** to the **{target}**?", options,
+        return Question(key, prompt or f"Which of these deals **bonus damage** to the **{target}**?", options,
                         options.index(correct),
                         f"**{correct}** gets +{entry['bonus'][correct]} vs the {target}.",
-                        f"Counter: {target}")
+                        label or f"Counter: {target}")
+
+    # -------- matchups --------
+
+    def _q_answer(self, rest, key):
+        """'The Franks' late-game army is Paladins. Which of these counters it?'"""
+        civ, age = rest.rsplit(':', 1)
+        age = int(age)
+        enemy = self._main_army(civ, age)
+        good, bad, neutral = self._answers(enemy, age)
+        wrong = bad + neutral if len(bad) < 3 else bad
+        if not good or len(wrong) < 3:
+            return None
+        correct = self.rng.choice(good)
+        options = [a['name'] for a in self.rng.sample(wrong, 3)] + [correct['name']]
+        self.rng.shuffle(options)
+        theirs = plural(enemy['name'])
+        others = [a['name'] for a in good if a is not correct]
+        explanation = f"**{correct['name']}** counter {theirs}."
+        if others:
+            explanation += f" Also good: {', '.join(others)}."
+        countered = [o for o in options if o in {a['name'] for a in bad}]
+        if countered:
+            explanation += f" {theirs} beat {' and '.join(countered)}."
+        return Question(key, f"The **{civ}** go for **{theirs}** as their main {AGE_NAMES[age]} army. "
+                             f"Which of these counters it?", options, options.index(correct['name']),
+                        explanation, f"Answer to {civ} {theirs} ({AGE_NAMES[age]})")
+
+    def _q_uucounter(self, rest, key):
+        """'Which of these counters the Britons unique unit, the Longbowman?' The unit's own help
+        text ("weak vs Cavalry") decides, then the usual counters for its army type."""
+        civ = rest
+        for unique in (a for a in self.r.planner.profile(civ)[IMPERIAL] if a['unique']):
+            good, bad, neutral = self._answers(unique, IMPERIAL)
+            wrong = bad + neutral if len(bad) < 3 else bad
+            if not good or len(wrong) < 3:
+                continue
+            correct = self.rng.choice(good)
+            options = [a['name'] for a in self.rng.sample(wrong, 3)] + [correct['name']]
+            self.rng.shuffle(options)
+            unit = unique['name']
+            help_text = (self.dm.get_unit_data(unit) or {}).get('Description_Info', {})
+            explanation = f"**{correct['name']}** counter the {unit}."
+            others = [a['name'] for a in good if a is not correct]
+            if others:
+                explanation += f" Also good: {', '.join(others)}."
+            if help_text.get('weak_vs'):
+                explanation += f" In-game help: weak vs {', '.join(help_text['weak_vs'])}."
+            return Question(key, f"Which of these counters the **{civ}** unique unit, the **{unit}**?",
+                            options, options.index(correct['name']), explanation, f"Counter: {unit} ({civ})")
+        return None
+
+    def _q_whocan(self, rest, key):
+        """'Against the Franks' Paladins, which civ has fully upgraded Halberdiers?'"""
+        civ = rest
+        enemy = self._main_army(civ, IMPERIAL)
+        good = [a for a in self._answers(enemy, IMPERIAL)[0] if a['family'] != 'monks']
+        self.rng.shuffle(good)
+        index = self.dm._snapshot.indexes['Unit']
+        others = [c for c in self.dm.get_civ_names() if c != civ]
+        for army in good:
+            root = index[FAMILIES[army['family']]['units'][0].lower()][1]
+            lines = {c: self.r.insights.civ_lines(c).get(root) for c in others}
+            full = [c for c, line in lines.items() if line and line['full']]
+            short = [c for c, line in lines.items() if not line or line['missing_units']]
+            if not full or len(short) < 3:
+                continue
+            correct = self.rng.choice(full)
+            wrong = self.rng.sample(short, 3)
+            options = wrong + [correct]
+            self.rng.shuffle(options)
+            notes = [f"**{correct}**: fully upgraded {plural(lines[correct]['best'])}"]
+            for c in wrong:
+                line = lines[c]
+                notes.append(f"{c}: " + ("can't train them" if not line else
+                                         'no ' + ', '.join((line['missing_units'] + line['missing_techs'])[:3])))
+            theirs = plural(enemy['name'])
+            line_name = FAMILIES[army['family']]['units'][0]
+            return Question(key, f"The **{line_name} line** is a good answer to **{theirs}**, the **{civ}** "
+                                 f"late-game army. Which of these civs has it **fully upgraded**?", options,
+                            options.index(correct), '\n'.join(notes), f"Who answers {civ} {theirs}")
+        return None
+
+    def _q_gap(self, rest, key):
+        """'Which key upgrade are the Aztecs missing?'"""
+        civ = rest
+        status = self.dm.get_civ_tech_status(civ, self._key_techs())
+        missing = [t for t, ok in status.items() if ok is False]
+        have = [t for t, ok in status.items() if ok]
+        if not missing or len(have) < 3:
+            return None
+        correct = self.rng.choice(missing)
+        options = self.rng.sample(have, 3) + [correct]
+        self.rng.shuffle(options)
+
+        def hurts(tech):
+            kinds = [k.lower() for k, techs in UNIT_TYPE_TECHS.items() if tech in techs]
+            return f"{tech} ({', '.join(kinds[:3])})" if kinds else tech
+
+        return Question(key, f"Which of these upgrades do the **{civ}** miss?", options, options.index(correct),
+                        f"The {civ} miss {', '.join(hurts(t) for t in missing[:6])}"
+                        + (f" and {len(missing) - 6} more" if len(missing) > 6 else '') + '.',
+                        f"Weak spots: {civ}")
 
     def _q_avail(self, rest, key):
         unit = rest

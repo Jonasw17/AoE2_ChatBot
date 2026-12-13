@@ -378,7 +378,7 @@ class LearningCommands(commands.Cog):
     # ------------------------------------------------------------------
 
     @commands.hybrid_command(name="quiz")
-    @app_commands.describe(option="civs, counters, units, or stats (empty: a random topic)")
+    @app_commands.describe(option="civs, counters, units, matchups, or stats (empty: a random topic)")
     @app_commands.autocomplete(option=quiz_autocomplete)
     async def quiz_command(self, ctx, *, option: str = ''):
         """Quiz yourself; missed questions come back sooner.  Usage: ?quiz civs"""

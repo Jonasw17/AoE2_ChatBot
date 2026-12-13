@@ -144,3 +144,4 @@ def test_bridge_quiz_buttons_and_learning_commands(bridge):
     suggestions = bridge.run(bridge.on_suggest('?vs knight vs hal'))
     assert '?vs knight vs Halberdier' in suggestions
     assert bridge.run(bridge.on_suggest('?quiz co')) == ['?quiz counters']
+    assert bridge.run(bridge.on_suggest('?quiz ma')) == ['?quiz matchups']

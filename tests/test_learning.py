@@ -283,6 +283,26 @@ def test_quiz_questions_are_valid(live_retriever, tmp_path):
 
 
 @pytest.mark.network
+def test_quiz_matchup_questions(live_retriever, tmp_path):
+    bank = Quiz(live_retriever, tmp_path / 'quiz.sqlite3', rng=random.Random(1)).bank
+    keys = bank.keys('matchups')
+    assert {k.split(':')[0] for k in keys} == {'answer', 'uucounter', 'whocan', 'gap'}
+    assert all(bank.build(k) for k in keys)
+    franks = bank.build('answer:Franks:4')
+    assert 'Paladins' in franks.prompt
+    assert franks.options[franks.answer] in {'Halberdiers', 'Heavy Camel Riders', 'Monks', 'Elite Battle Elephants'}
+    assert not {'Arbalesters', 'Elite Skirmishers'} & {o for i, o in enumerate(franks.options) if i == franks.answer}
+    britons = bank.build('uucounter:Britons')
+    assert 'Longbowman' in britons.prompt and britons.options[britons.answer] in {
+        'Elite Skirmishers', 'Cavaliers', 'Hussars', 'Elite Eagle Warriors'}
+    who = bank.build('whocan:Franks')
+    correct = who.options[who.answer]
+    assert f"**{correct}**: fully upgraded" in who.explanation
+    gap = bank.build('gap:Britons')
+    assert gap.options[gap.answer] in {'Bloodlines', 'Parthian Tactics', 'Thumb Ring'}
+
+
+@pytest.mark.network
 def test_quiz_flow(live_retriever, tmp_path):
     quiz = Quiz(live_retriever, tmp_path / 'quiz.sqlite3', rng=random.Random(3))
     token, question = quiz.next_question('me', 'civs', now=1000)

@@ -104,8 +104,10 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
   and siege, e.g. `?matchup britons franks`. Built from the tech trees, civ bonuses and unit counters,
   so it follows patches; it's a solid plan, not a pro build order. Also lists the tech tree edges of
   both civs.
-- `?quiz [civs|counters|units]` - Multiple-choice questions generated from the game data. Wrong answers
-  come back within minutes, right ones after longer and longer breaks (spaced repetition).
+- `?quiz [civs|counters|units|matchups]` - Multiple-choice questions generated from the game data. Wrong
+  answers come back within minutes, right ones after longer and longer breaks (spaced repetition).
+  `matchups` asks civ-vs-civ questions with the same logic as `?matchup`: what counters a civ's main army
+  or unique unit, which civ has the fully upgraded answer to it, and which key upgrades a civ misses.
   `?quiz stats` shows your progress and what to practice.
 - `?map [map] [team] [civ]` - The best civs for a map, e.g. `?map arabia` or `?map black forest team` (team
   games get pocket and flank picks). Picks come from the map type (open, hybrid, closed, water) and the

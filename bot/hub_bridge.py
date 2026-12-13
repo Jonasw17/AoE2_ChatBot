@@ -33,7 +33,7 @@ SUGGESTERS = {
     'vs': 'suggest_units',
     'map': 'suggest_map_query',
 }
-QUIZ_OPTIONS = ['civs', 'counters', 'units', 'stats']
+QUIZ_OPTIONS = ['civs', 'counters', 'units', 'matchups', 'stats']
 
 
 class _Typing:

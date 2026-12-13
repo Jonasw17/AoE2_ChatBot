@@ -297,13 +297,14 @@ def _units(counter, count=4):
     return ', '.join(f"{name} ×{amount}" for name, amount in counter.most_common(count))
 
 
-def _ages_line(ages):
-    reached = [f"{age} {clock(ages[age][1])}" for age in ('Feudal', 'Castle', 'Imperial') if age in ages]
+def _ages_line(ages, estimated=()):
+    reached = [f"{age} {'by ' if age in estimated else ''}{clock(ages[age][1])}"
+               for age in ('Feudal', 'Castle', 'Imperial') if age in ages]
     return ' · '.join(reached) or 'stayed in Dark Age'
 
 
 def _player_value(player, detailed):
-    lines = [f"**Ages:** {_ages_line(player['ages'])}"]
+    lines = [f"**Ages:** {_ages_line(player['ages'], player.get('ages_estimated', ()))}"]
     if player.get('opening_label'):
         lines.append(f"**Opening:** {player['opening_label']}")
     if player['castle_army']:
@@ -318,7 +319,8 @@ def _player_value(player, detailed):
     if detailed and player['eco']:
         eco = sorted(player['eco'], key=lambda item: item[1])
         lines.append("**Eco upgrades:** " + _short(' · '.join(f"{name} {clock(t)}" for name, t in eco), 260))
-    lines.append(f"**Villagers:** {player['villagers']}  ·  **APM:** {player['apm']}")
+    apm = 'AI player' if player.get('ai') else f"**APM:** {player['apm']}"
+    lines.append(f"**Villagers:** {player['villagers']}  ·  {apm}")
     return '\n'.join(lines)[:1024]
 
 
@@ -372,8 +374,10 @@ def analysis_embed(report, prefix='?'):
         source = f"Read with mgz ({version})"
     else:
         source = f"Read with the patched parser ({version})"
-    embed.set_footer(text=f"{source}  ·  Age-ups = click + research time  ·  Queued units include "
-                          f"cancelled ones")
+    estimated = any(p.get('ages_estimated') for p in players)
+    ages_note = ("Age-ups = click + research time; \"by\" = from the first thing built that needs the age"
+                 if estimated else "Age-ups = click + research time")
+    embed.set_footer(text=f"{source}  ·  {ages_note}  ·  Queued units include cancelled ones")
     return embed
 
 

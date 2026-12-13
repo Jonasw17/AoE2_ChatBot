@@ -30,6 +30,9 @@ MAX_REPLAY_BYTES = 40 * 1024 * 1024        # unzipped
 MATCH_ID = re.compile(r'(\d{6,})')
 # Actions that are an order from the player (for APM); others are automatic or UI noise
 NOT_PLAYER_ACTIONS = {Action.POSTGAME, Action.ERROR}
+# Sent by the game itself (AI players, autoscout), not clicks: left out of APM like mgz does
+AUTOMATIC_ACTIONS = {Action.AI_ORDER, Action.AI_COMMAND}
+HUMAN, COMPUTER = 2, 4         # DE header player types (1 = closed slot)
 
 
 class ReplayError(Exception):
@@ -47,6 +50,7 @@ class Player:
     profile_id: int = None
     winner: bool = None
     rating: int = None
+    ai: bool = False
 
 
 @dataclass
@@ -143,19 +147,24 @@ def _ref_name(section, key):
     return entry if isinstance(entry, str) else ''
 
 
+def _text(value):
+    return value.decode('utf-8', 'replace').strip() if isinstance(value, bytes) else str(value or '').strip()
+
+
 def _players_from_header(header):
     players = []
     for entry in (header.get('de') or {}).get('players', []):
-        name = entry.get('name') or b''
-        name = name.decode('utf-8', 'replace') if isinstance(name, bytes) else str(name)
-        if not name or entry.get('number', -1) < 1:
-            continue
+        ai = entry.get('type') == COMPUTER
+        name = _text(entry.get('name'))
+        if entry.get('number', -1) < 1 or not (name or ai):
+            continue                # closed slot
         civ_id = entry.get('civilization_id')
+        civ = _ref_name('civilizations', civ_id)
+        profile_id = entry.get('profile_id')
         players.append(Player(
-            number=entry['number'], name=name, civ_id=civ_id,
-            civ=_ref_name('civilizations', civ_id),
-            team=entry.get('team_id'), color_id=entry.get('color_id'),
-            profile_id=entry.get('profile_id') or None))
+            number=entry['number'], name=name or (f'AI ({civ})' if civ else 'AI'), civ_id=civ_id, civ=civ,
+            team=entry.get('team_id'), color_id=entry.get('color_id'), ai=ai,
+            profile_id=profile_id if profile_id and profile_id != 0xFFFFFFFF and not ai else None))
     return players
 
 
@@ -201,9 +210,12 @@ def parse_body(data, replay):
         player = details.get('player_id')
         if player is None:
             continue
-        actions[player] = actions.get(player, 0) + 1
+        if kind not in AUTOMATIC_ACTIONS:
+            actions[player] = actions.get(player, 0) + 1
         if kind is Action.DE_QUEUE:
             events.append(Event(time, player, 'queue', details.get('unit_id'), details.get('amount') or 1))
+        elif kind is Action.MAKE:             # how AI players train units
+            events.append(Event(time, player, 'queue', details.get('unit_id'), 1))
         elif kind is Action.BUILD:
             events.append(Event(time, player, 'build', details.get('building_id')))
         elif kind is Action.RESEARCH:

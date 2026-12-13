@@ -86,6 +86,7 @@ class ReplayAnalyzer:
     def __init__(self, data_manager, planner):
         self.dm = data_manager
         self.planner = planner
+        self._age_indexes = {}
 
     def _name(self, section, item_id):
         """Name from the game data, then from aocref (mgz's reference data)."""
@@ -112,6 +113,41 @@ class ReplayAnalyzer:
             if clicks[age]:
                 next_first = clicks[age][0]
         return result
+
+    def _age_index(self, civ):
+        """{(event kind, id): age id 1-4} for what a civ can make, from its tech tree (the lowest
+        age over all civs when the civ is unknown)."""
+        snapshot = self.dm._snapshot
+        key = (id(snapshot), civ)
+        if key not in self._age_indexes:
+            trees = snapshot.trees
+            civ_key = self.dm._civ_key(civ)
+            index = {}
+            for tree in ([trees[civ_key]] if civ_key in trees else trees.values()):
+                for item in tree.get('units_techs', []) + tree.get('buildings', []):
+                    kind = {'Unit': 'queue', 'Building': 'build', 'Tech': 'research'}.get(item.get('use_type'))
+                    age_id = item.get('age_id')
+                    if kind and isinstance(age_id, int) and item.get('node_status') != 'NotAvailable':
+                        entry = (kind, item.get('node_id'))
+                        index[entry] = min(index.get(entry, age_id), age_id)
+            self._age_indexes[key] = index
+        return self._age_indexes[key]
+
+    def _estimate_ages(self, events, civ, ages):
+        """Fill in ages without an age-up click (AI players research them in a way the replay
+        doesn't show) from the first thing made that needs that age. Returns the estimated ages."""
+        index = self._age_index(civ)
+        first = {}
+        for event in events:
+            age_id = index.get((event.kind, event.id)) or 0
+            for needed in range(2, min(age_id, 4) + 1):
+                first.setdefault(needed, event.time)
+        estimated = []
+        for age_id, age in ((2, 'Feudal'), (3, 'Castle'), (4, 'Imperial')):
+            if age not in ages and age_id in first:
+                ages[age] = (first[age_id], first[age_id])
+                estimated.append(age)
+        return estimated
 
     def _build_order(self, events, ages):
         cutoff = ages.get('Castle', (None,))[0]
@@ -205,6 +241,7 @@ class ReplayAnalyzer:
         for player in replay.players:
             events = [e for e in replay.events if e.player == player.number]
             ages = self._ages(events)
+            estimated = self._estimate_ages(events, player.civ, ages)
             castle_click = ages.get('Castle', (None,))[0]
             imperial_click = ages.get('Imperial', (None,))[0]
             researched = {}
@@ -217,7 +254,7 @@ class ReplayAnalyzer:
                 'color_id': player.color_id,
                 'team': player.team, 'winner': player.winner, 'rating': player.rating,
                 'resigned': next((e.time for e in events if e.kind == 'resign'), None),
-                'ages': ages,
+                'ages': ages, 'ages_estimated': estimated, 'ai': player.ai,
                 'build_order': self._build_order(events, ages),
                 'opening': opening,
                 'opening_label': self.opening_label(opening, opening_unit) if opening else '',
@@ -226,7 +263,7 @@ class ReplayAnalyzer:
                 'army': self._army(events),
                 'villagers': sum(e.amount for e in events if e.kind == 'queue' and e.id in VILLAGERS),
                 'eco': [(name, researched[name]) for name in ECO_TECHS if name in researched],
-                'apm': round(replay.actions.get(player.number, 0) / minutes),
+                'apm': None if player.ai else round(replay.actions.get(player.number, 0) / minutes),
             })
         report = {
             'map': replay.map_name, 'duration': replay.duration, 'players': players,

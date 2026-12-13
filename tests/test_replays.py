@@ -252,3 +252,40 @@ def test_layout_is_detected_from_the_bytes(monkeypatch):
     monkeypatch.setattr(patched_header, 'LAST_UPSTREAM', 0)
     replay = read_replay(data, 'r.zip')
     assert replay.source == 'patched' and [(p.name, p.civ) for p in replay.players] == expected
+
+
+def test_ai_players_come_from_the_header():
+    from manager.replays.reader import _players_from_header
+    header = {'de': {'players': [
+        {'number': 1, 'name': b'DenBompa', 'type': 2, 'civilization_id': 1, 'profile_id': 123},
+        {'number': 2, 'name': b'', 'ai_name': b'', 'type': 4, 'civilization_id': 1, 'profile_id': 0xFFFFFFFF},
+        {'number': -1, 'name': b'', 'type': 1, 'civilization_id': 1},
+    ]}}
+    human, ai = _players_from_header(header)
+    assert (human.name, human.ai, human.profile_id) == ('DenBompa', False, 123)
+    assert ai.ai and ai.name.startswith('AI') and ai.profile_id is None and ai.civ == human.civ
+
+
+def test_plural_keeps_cavalry():
+    from manager.gameplan import plural
+    assert plural('Scout Cavalry') == 'Scout Cavalry'
+    assert plural('Crossbowman') == 'Crossbowmen' and plural('Knight') == 'Knights'
+
+
+@pytest.mark.network
+def test_ai_ages_are_estimated_from_what_it_built(live_retriever):
+    minute = 60_000
+    events = [
+        Event(time=2 * minute, player=2, kind='build', id=12),             # Barracks: Dark Age
+        Event(time=12 * minute, player=2, kind='build', id=87),            # Archery Range: Feudal
+        Event(time=24 * minute, player=2, kind='build', id=104),           # Monastery: Castle
+        Event(time=25 * minute, player=2, kind='queue', id=83, amount=1),  # Villager (MAKE)
+    ]
+    replay = _two_player_replay(events=events, duration=30 * minute, actions={1: 900, 2: 50_000})
+    replay.players[1].ai = True
+    report = ReplayAnalyzer(live_retriever.data_manager, live_retriever.planner).analyze(replay)
+    ai = report['players'][1]
+    assert {age: reached for age, (_, reached) in ai['ages'].items()} == {'Feudal': 12 * minute, 'Castle': 24 * minute}
+    assert ai['ages_estimated'] == ['Feudal', 'Castle'] and ai['apm'] is None and ai['villagers'] == 1
+    value = analysis_embed(report).fields[1].value
+    assert 'Feudal by 12:00 · Castle by 24:00' in value and 'AI player' in value

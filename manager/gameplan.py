@@ -153,7 +153,7 @@ def plural(name):
     """Crossbowman -> Crossbowmen, Knight -> Knights, Hussar -> Hussars."""
     if name.endswith('man'):
         return name[:-3] + 'men'
-    if name.endswith(('s', 'x')):
+    if name.endswith(('s', 'x', 'Cavalry')):
         return name
     return name + 's'
 

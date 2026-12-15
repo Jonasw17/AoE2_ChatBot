@@ -197,7 +197,41 @@ def test_civ_fit(live_retriever):
                 assert dict((r, k) for r, k, _ in fits[top['pocket'][0]['civ']]['roles'])['pocket'] == 1
     assert picker.civ_fit(picker.profile_for('Arabia'), 'Not a civ') is None
 
+    plan = live_retriever.planner.map_plan('Franks', picker.profile_for('Arabia'))
+    assert plan['opening'] == 'Scouts' and plan['imperial'] and not plan['navy']
+    islands = live_retriever.planner.map_plan('Vikings', picker.profile_for('Islands'))
+    assert 'Galleys' in islands['opening'] and 'Galleon' in islands['navy']
+    embed = map_civ_embed(picker.profile_for('Arabia'), picker.civ_fit(picker.profile_for('Arabia'), 'Franks'),
+                          '1v1', None, plan=plan)
+    assert embed.fields[-1].name == '📋 Game plan on this map' and embed.fields[-1].value.startswith('**Scouts →')
+
     suggest = live_retriever.suggest_map_query
     assert suggest('arabia ')[0] == 'arabia team' and 'arabia Franks' in suggest('arabia fr')
     assert suggest('black forest team az') == ['black forest team Aztecs']
     assert suggest('ara')[0] == 'Arabia'
+
+
+@pytest.mark.network
+def test_matchup_on_a_map(live_retriever):
+    from bot.learn_formatting import matchup_embed
+    picker, planner = live_retriever.map_picker, live_retriever.planner
+    civs = live_retriever.get_all_civs()
+    arena, arabia, islands = (picker.profile_for(m) for m in ('Arena', 'Arabia', 'Islands'))
+
+    def openings(profile):
+        return [planner.plan(a, b, profile)['opening']['key'] for a in civs[:15] for b in civs[15:30]]
+
+    # closed maps make a Fast Castle much more common, open maps never pick it
+    assert openings(arena).count('fast_castle') > 3 * max(1, openings(None).count('fast_castle'))
+    assert 'fast_castle' not in openings(arabia)
+    assert set(openings(islands)) == {'navy'}
+    assert planner.plan('Franks', 'Britons')['map'] is None
+
+    report = live_retriever.get_matchup('Franks', 'Britons', islands)
+    on_map = {'profile': islands, 'stats': None,
+              'rows': [(c, picker.civ_fit(islands, c), None) for c in ('Franks', 'Britons')]}
+    embed = matchup_embed(report, '?', on_map)
+    assert embed.title == 'Franks  vs  Britons on Islands: game plan' and 'Water map' in embed.description
+    assert embed.fields[0].name == '🗺️ On Islands' and '**Britons:** #' in embed.fields[0].value
+    assert 'Your navy' in embed.fields[1].value
+    assert _embed_size(embed) <= 6000

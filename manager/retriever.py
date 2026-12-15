@@ -415,8 +415,9 @@ class DataRetriever:
         b = self.insights.combat_stats(unit_b, civ_b)
         return {'a': a, 'b': b, 'duel': self.insights.duel(a, b)}
 
-    def get_matchup(self, civ1_name, civ2_name):
-        """A game plan for civ1 against civ2, plus what each civ has over the other."""
+    def get_matchup(self, civ1_name, civ2_name, map_profile=None):
+        """A game plan for civ1 against civ2 (on a map profile when given), plus what each civ
+        has over the other."""
         civ1, civ2 = self.get_civ_info(civ1_name), self.get_civ_info(civ2_name)
         if not civ1 or not civ2:
             return None
@@ -430,7 +431,7 @@ class DataRetriever:
                                   'weak_vs': unit.get('Description_Info', {}).get('weak_vs', [])})
             report[key] = units
         report['civ1'], report['civ2'] = civ1, civ2
-        report['plan'] = self.planner.plan(civ1['name'], civ2['name'])
+        report['plan'] = self.planner.plan(civ1['name'], civ2['name'], map_profile)
         return report
 
     @staticmethod

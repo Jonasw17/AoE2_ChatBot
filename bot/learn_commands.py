@@ -209,15 +209,40 @@ class LearningCommands(commands.Cog):
     # ------------------------------------------------------------------
 
     @commands.hybrid_command(name="matchup")
-    @app_commands.describe(civ1="Your civilization", civ2="The opponent's civilization")
-    @app_commands.autocomplete(civ1=civ_autocomplete, civ2=civ_autocomplete)
-    async def matchup(self, ctx, civ1: str, *, civ2: str):
-        """Game plan vs a civ: opening, Castle Age and late-game army.  Usage: ?matchup Britons Franks"""
-        report = self.retriever.get_matchup(civ1, civ2)
+    @app_commands.describe(civ1="Your civilization", civ2="The opponent's civilization",
+                           map_name="Optional: the map, for a plan that fits it and win rates there")
+    @app_commands.rename(map_name='map')
+    @app_commands.autocomplete(civ1=civ_autocomplete, civ2=civ_autocomplete, map_name=map_autocomplete)
+    async def matchup(self, ctx, civ1: str, civ2: str, *, map_name: str = ''):
+        """Game plan vs a civ, optionally on a map.  Usage: ?matchup Britons Franks arabia"""
+        profile = None
+        if map_name:
+            await ctx.defer()
+            descriptions = await asyncio.to_thread(self.maps.map_descriptions) or {}
+            matched = self.retriever.match_map(map_name, [n for n, _ in descriptions.values()])
+            if not matched:
+                await ctx.send(f"I don't know a map called **{discord.utils.escape_markdown(map_name)}**. "
+                               f"`{Config.COMMAND_PREFIX}map` lists the current ranked maps.")
+                return
+            profile = self.retriever.map_picker.profile_for(
+                matched, descriptions.get(map_key(matched), (matched, ''))[1])
+        report = self.retriever.get_matchup(civ1, civ2, profile)
         if not report:
             await ctx.send(f"Could not find one or both civilizations. Use `{Config.COMMAND_PREFIX}civs`.")
             return
-        await ctx.send(embed=matchup_embed(report, Config.COMMAND_PREFIX))
+        on_map = None
+        if profile:
+            stats = await asyncio.to_thread(self.maps.win_rates, profile['name'], '1v1')
+            on_map = self._map_rows(profile, [report['civ1']['name'], report['civ2']['name']], stats)
+        await ctx.send(embed=matchup_embed(report, Config.COMMAND_PREFIX, on_map))
+
+    def _map_rows(self, profile, civs, stats):
+        """{'profile', 'stats', 'rows': [(civ, fit, win rate)]} for civs on a map (1v1)."""
+        picker = self.retriever.map_picker
+        fresh = stats if stats and not stats['stale'] else None
+        rows = [(civ, picker.civ_fit(profile, civ), fresh and MapSources.civ_win_rate(fresh, civ))
+                for civ in civs]
+        return {'profile': profile, 'stats': stats, 'rows': rows}
 
     # ------------------------------------------------------------------
     # ?map
@@ -257,7 +282,8 @@ class LearningCommands(commands.Cog):
         stats = await asyncio.to_thread(self.maps.win_rates, profile['name'], ladder)
         fit = civ and picker.civ_fit(profile, civ, ladder)
         if fit:
-            await ctx.send(embed=map_civ_embed(profile, fit, ladder, stats, Config.COMMAND_PREFIX))
+            plan = self.retriever.planner.map_plan(civ, profile)
+            await ctx.send(embed=map_civ_embed(profile, fit, ladder, stats, Config.COMMAND_PREFIX, plan))
             return
         picks = picker.picks(profile, ladder)
         await ctx.send(embed=map_embed(profile, picks, ladder, stats, Config.COMMAND_PREFIX,

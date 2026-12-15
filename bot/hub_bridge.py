@@ -257,7 +257,11 @@ class HubBridge:
         if not cog or not method:
             return []
         lead = ''
-        if name in ('compare', 'matchup'):
+        civs, after = _split_args(rest, 2)
+        if name == 'matchup' and len(civs) == 2 and (rest.endswith(' ') or after):
+            # ?matchup britons franks ara -> maps
+            lead, rest, method = f"{civs[0]} {civs[1]} ", after, 'suggest_maps'
+        elif name in ('compare', 'matchup'):
             words, remainder = _split_args(rest, 1)
             if words and (rest.endswith(' ') or remainder):
                 lead, rest = words[0] + ' ', remainder

@@ -156,17 +156,38 @@ def _expected_line(plan, enemy_name):
     return f"🔮 **{enemy_name} usually go:** {' → '.join(steps)}"
 
 
-def matchup_embed(report, prefix='?'):
+def _map_field(embed, on_map):
+    """?matchup ... <map>: the map type, tips, and how both civs do there."""
+    profile = on_map['profile']
+    lines = [map_type_line(profile)]
+    for civ, fit, rate in on_map['rows']:
+        parts = []
+        if fit:
+            _, rank, of = fit['roles'][0]
+            parts.append(f"#{rank} of {of} civs for this map ({fit_verdict(rank, of).lower()})")
+        if rate:
+            parts.append(f"{rate['rate']:.1%} win rate ({_games(rate['games'])} games)")
+        lines.append(f"**{civ}:** {'  ·  '.join(parts) or '-'}")
+    fresh = on_map['stats'] if on_map['stats'] and not on_map['stats']['stale'] else None
+    embed.add_field(name=f"🗺️ On {profile['name']}", value='\n'.join(lines)[:1024], inline=False)
+    return _stats_source(fresh, on_map['stats'])
+
+
+def matchup_embed(report, prefix='?', on_map=None):
     civ1, civ2 = report['civ1'], report['civ2']
     n1, n2 = civ1['name'], civ2['name']
-    embed = discord.Embed(title=f"{n1}  vs  {n2}: game plan", color=civ_color(civ1.get('civ_type')))
+    where = f" on {on_map['profile']['name']}" if on_map else ''
+    embed = discord.Embed(title=f"{n1}  vs  {n2}{where}: game plan", color=civ_color(civ1.get('civ_type')))
     lines = [f"**You ({n1}):** {civ_type_line(civ1.get('civ_type')) or '-'}",
              f"**Enemy ({n2}):** {civ_type_line(civ2.get('civ_type')) or '-'}"]
     plan = report.get('plan')
     if plan:
         lines.append(_expected_line(plan, n2))
+    if plan and plan.get('map'):
+        lines += [f"💡 {tip}" for tip in plan['map']['tips']]
     embed.description = '\n'.join(lines)
 
+    source = _map_field(embed, on_map) if on_map else None
     if plan:
         _plan_fields(embed, plan)
 
@@ -183,8 +204,13 @@ def matchup_embed(report, prefix='?'):
     if edges:
         embed.add_field(name='💪 Tech tree edges', value='\n'.join(edges)[:1024], inline=False)
 
-    embed.set_footer(text=f"Built from tech trees, civ bonuses and unit counters, not a pro build "
-                          f"order  ·  {prefix}vs <unit> {n1.lower()} vs <unit> {n2.lower()} to test a fight")
+    if source:
+        embed.set_footer(text=f"Built from tech trees, civ bonuses, unit counters and the map type, not a pro "
+                              f"build order  ·  {source}")
+    else:
+        embed.set_footer(text=f"Built from tech trees, civ bonuses and unit counters, not a pro build "
+                              f"order  ·  {prefix}vs <unit> {n1.lower()} vs <unit> {n2.lower()} to test a fight  ·  "
+                              f"{prefix}matchup {n1.lower()} {n2.lower()} <map> for a map")
     return embed
 
 
@@ -266,7 +292,7 @@ def _rank_mark(rank, of):
     return '✅' if share <= 0.33 else '⚠️' if share > 0.67 else '➖'
 
 
-def map_civ_embed(profile, fit, ladder, stats, prefix='?'):
+def map_civ_embed(profile, fit, ladder, stats, prefix='?', plan=None):
     """?map arabia franks: how one civ fits a map."""
     civ = fit['civ']
     embed = discord.Embed(title=f"🗺️ {civ} on {profile['name']} ({ladder})", color=MAP_COLOR)
@@ -289,6 +315,14 @@ def map_civ_embed(profile, fit, ladder, stats, prefix='?'):
         embed.add_field(name=f"What this map rewards (rank of {of} civs)", value='\n'.join(lines)[:1024],
                         inline=False)
 
+    if plan:
+        steps = [plan['opening']] + [s for s in (plan['castle'], ' + '.join(plan['imperial'])) if s]
+        lines = [f"**{' → '.join(steps)}**"]
+        if plan['navy']:
+            lines.append(f"🌊 Navy: {plan['navy']}")
+        lines += [f"💡 {tip}" for tip in plan['tips']]
+        embed.add_field(name='📋 Game plan on this map', value='\n'.join(lines)[:1024], inline=False)
+
     fresh = stats if stats and not stats['stale'] else None
     if fresh:
         rate = MapSources.civ_win_rate(fresh, civ)
@@ -302,7 +336,8 @@ def map_civ_embed(profile, fit, ladder, stats, prefix='?'):
                 value += "  ·  too few games to rank"
         embed.add_field(name='📊 Win rate on this map', value=value, inline=False)
     embed.set_footer(text=f"Ranked on tech trees, civ bonuses and map type  ·  {_stats_source(fresh, stats)}  ·  "
-                          f"{prefix}map {profile['name'].lower()} for the best civs")
+                          f"{prefix}map {profile['name'].lower()} for the best civs  ·  "
+                          f"{prefix}matchup {civ.lower()} <enemy> {profile['name'].lower()} for a plan vs a civ")
     return embed
 
 

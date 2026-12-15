@@ -139,6 +139,27 @@ OPENING_WHY = {
     ('fast_castle', 'maa'): "Expect Men-at-Arms: wall and get Loom",
     ('fast_castle', 'eagles'): "Expect Eagles: wall and add Militia",
 }
+# The map type shifts the openings: open maps reward early aggression, closed maps (walls,
+# forest) make a Fast Castle or a boom safe. Added to the opening scores.
+MAP_OPENING = {
+    'open': {'scouts': 1.0, 'archers': 0.5, 'maa': 0.5, 'eagles': 0.5, 'fast_castle': -1.5},
+    'hybrid': {},
+    'closed': {'scouts': -1.0, 'archers': -0.5, 'maa': -1.0, 'eagles': -0.5, 'fast_castle': 3.5},
+}
+MAP_TIPS = {
+    'open': "Open map: expect early pressure, scout them and keep your woodlines safe",
+    'hybrid': "Hybrid map: wall the open side, then take map control",
+    'closed': "Closed map: you're protected early, so boom and win the late game",
+}
+WATER_TIPS = {
+    1: "Some water: a Dock and a few Galleys win the fish and protect your shore",
+    2: "Water map: win the sea first with Galleys and Fire Ships, then land your army",
+}
+# Standard ship lines, by base unit
+NAVY_LINES = ['Galley', 'Fire Galley', 'Demolition Raft', 'Cannon Galleon']
+# Castle Age armies that follow on from each opening
+OPENING_FOLLOW = {'scouts': {'knights', 'camels'}, 'archers': {'archers', 'cav_archers'},
+                  'maa': {'archers', 'champions'}, 'eagles': {'eagles'}}
 # What to add when the enemy goes for an opening
 OPENING_ANSWER = {
     'scouts': 'add Spearmen and keep villagers close',
@@ -354,9 +375,79 @@ class GamePlanner:
             result['fast_castle'] = (best['score'] - 3.5, best)
         return result
 
-    def _pick_opening(self, mine, theirs):
+    @staticmethod
+    def _map_openings(openings, map_profile):
+        if not map_profile:
+            return openings
+        bonus = MAP_OPENING.get(map_profile['style'], {})
+        return {k: (score + bonus.get(k, 0), army) for k, (score, army) in openings.items()}
+
+    @staticmethod
+    def map_tips(map_profile):
+        if map_profile['water'] == 2:
+            return [WATER_TIPS[2]]
+        return [MAP_TIPS[map_profile['style']]] + ([WATER_TIPS[1]] if map_profile['water'] else [])
+
+    def navy(self, civ):
+        """{'core', 'support', 'missing'} for a civ's standard ships, or None without a navy."""
+        index = self.dm._snapshot.indexes['Unit']
+        lines = self.insights.civ_lines(civ)
+        found = {}
+        for base in NAVY_LINES:
+            entry = index.get(base.lower())
+            if entry and entry[1] in lines:
+                found[base] = lines[entry[1]]
+        if 'Galley' not in found:
+            return None
+        missing = []
+        for status in found.values():
+            missing += [m for m in status['missing_units'] + status['missing_techs'] if m not in missing]
+        fire = found.get('Fire Galley')
+        return {'core': found['Galley']['best'], 'support': fire['best'] if fire else None,
+                'missing': missing}
+
+    @staticmethod
+    def _navy_text(navy):
+        names = plural(navy['core']) + (f" + {plural(navy['support'])}" if navy['support'] else '')
+        return names + (f" (no {', '.join(navy['missing'][:3])})" if navy['missing'] else ' (fully upgraded)')
+
+    def _navy_opening(self, civ, enemy=None):
+        mine = self.navy(civ)
+        why = [f"Your navy: {self._navy_text(mine)}" if mine else "You have no real navy: hold the shore"]
+        theirs = self.navy(enemy) if enemy else None
+        if theirs:
+            why.append(f"Their navy: {self._navy_text(theirs)}")
+        return {'key': 'navy', 'label': 'Fishing Ships + Galleys and Fire Galleys', 'army': None, 'why': why,
+                'enemy_label': 'Galleys', 'answer': None, 'enemy_alternatives': []}
+
+    def map_plan(self, civ, map_profile):
+        """A short plan for a civ on a map, without a known opponent:
+        {'opening', 'castle', 'imperial': [names], 'navy', 'tips'}."""
+        civ = self.dm._civ_key(civ)
+        mine = self.profile(civ)
+        openings = self._map_openings(self._openings(civ), map_profile)
+        key = max(openings, key=lambda k: openings[k][0])
+        army = openings[key][1]
+        if key == 'fast_castle':
+            castle = army
+        else:
+            closed = map_profile['style'] == 'closed'
+            castle = self._pick_core(mine[CASTLE], [], OPENING_FOLLOW.get(key, set()),
+                                     unique_penalty=1 if closed else 2)
+        water = map_profile['water']
+        return {
+            'opening': 'Galleys and Fire Galleys' if water == 2 else self._opening_label(key, army),
+            # a Fast Castle already names its Castle Age army
+            'castle': plural(castle['name']) if castle and (key != 'fast_castle' or water == 2) else None,
+            'imperial': [plural(a['name']) for a in self._top(mine[IMPERIAL], 2)],
+            'navy': self._navy_text(self.navy(civ)) if water and self.navy(civ) else
+            ('no real navy' if water else None),
+            'tips': self.map_tips(map_profile),
+        }
+
+    def _pick_opening(self, mine, theirs, vs_weight=1.5):
         enemy_key = max(theirs, key=lambda k: theirs[k][0])
-        scored = {k: v[0] + 1.5 * OPENING_VS.get(k, {}).get(enemy_key, 0) for k, v in mine.items()}
+        scored = {k: v[0] + vs_weight * OPENING_VS.get(k, {}).get(enemy_key, 0) for k, v in mine.items()}
         return max(scored, key=scored.get), enemy_key
 
     @staticmethod
@@ -415,13 +506,17 @@ class GamePlanner:
         ram = self._line(index['battering ram'][1], civ, IMPERIAL) if 'battering ram' in index else None
         return f"{plural(ram['name'])} and Trebuchets to break Castles" if ram else "Trebuchets to break Castles"
 
-    def plan(self, civ, enemy):
-        """Opening, Castle Age transition and Imperial army for civ against enemy."""
+    def plan(self, civ, enemy, map_profile=None):
+        """Opening, Castle Age transition and Imperial army for civ against enemy, on a map
+        profile from MapPicker.profile_for when given."""
         civ, enemy = self.dm._civ_key(civ), self.dm._civ_key(enemy)
         mine, theirs = self.profile(civ), self.profile(enemy)
 
-        my_openings, their_openings = self._openings(civ), self._openings(enemy)
-        opening, enemy_opening = self._pick_opening(my_openings, their_openings)
+        my_openings = self._map_openings(self._openings(civ), map_profile)
+        their_openings = self._map_openings(self._openings(enemy), map_profile)
+        # on closed maps the Feudal fights matter less: walls and forest stop most pressure
+        closed = bool(map_profile) and map_profile['style'] == 'closed'
+        opening, enemy_opening = self._pick_opening(my_openings, their_openings, 0.4 if closed else 1.5)
         their_opening_army = their_openings[enemy_opening][1]
         open_army = my_openings[opening][1]
         open_why = [r for r in open_army['reasons'][:1]]
@@ -431,14 +526,13 @@ class GamePlanner:
                               key=lambda k: -their_openings[k][0])[:1]
 
         # Castle Age: keep producing from the opening's building where it makes sense
-        prefer = {'scouts': {'knights', 'camels'}, 'archers': {'archers', 'cav_archers'},
-                  'maa': {'archers', 'champions'}, 'eagles': {'eagles'}}.get(opening, set())
+        prefer = OPENING_FOLLOW.get(opening, set())
         their_castle = self._top(theirs[CASTLE])
         if opening == 'fast_castle':
             castle_core = open_army
         else:
-            # a Castle Age unique unit needs a Castle first
-            castle_core = self._pick_core(mine[CASTLE], their_castle, prefer, unique_penalty=2)
+            # a Castle Age unique unit needs a Castle first (less of a problem on closed maps)
+            castle_core = self._pick_core(mine[CASTLE], their_castle, prefer, unique_penalty=1 if closed else 2)
         castle_support = self._pick_support(mine[CASTLE], castle_core, their_castle) if castle_core else None
 
         their_imp = self._top(theirs[IMPERIAL])
@@ -458,16 +552,23 @@ class GamePlanner:
             if counter:
                 avoid.append({'name': army['name'], 'counter': counter['name']})
 
+        opening_plan = {
+            'key': opening, 'label': self._opening_label(opening, open_army),
+            'army': open_army, 'why': open_why,
+            'enemy_label': self._opening_label(enemy_opening, their_opening_army),
+            'answer': OPENING_ANSWER.get(enemy_opening),
+            'enemy_alternatives': [(self._opening_label(k, their_openings[k][1]),
+                                    OPENING_ANSWER.get(k)) for k in alternatives],
+        }
+        if map_profile and map_profile['water'] == 2:
+            opening_plan = self._navy_opening(civ, enemy)
+        elif map_profile and map_profile['water'] == 1 and self.navy(civ):
+            opening_plan['why'].append(f"Add a Dock: {self._navy_text(self.navy(civ))}")
+
         return {
             'civ': civ, 'enemy': enemy,
-            'opening': {
-                'key': opening, 'label': self._opening_label(opening, open_army),
-                'army': open_army, 'why': open_why,
-                'enemy_label': self._opening_label(enemy_opening, their_opening_army),
-                'answer': OPENING_ANSWER.get(enemy_opening),
-                'enemy_alternatives': [(self._opening_label(k, their_openings[k][1]),
-                                        OPENING_ANSWER.get(k)) for k in alternatives],
-            },
+            'map': ({'name': map_profile['name'], 'tips': self.map_tips(map_profile)} if map_profile else None),
+            'opening': opening_plan,
             'castle': {'core': castle_core, 'support': castle_support,
                        'why': self._why(castle_core, castle_support, their_castle),
                        'enemy': their_castle},

@@ -103,7 +103,9 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
   do if they open differently), the Castle Age transition, and the Imperial Age army with trash units
   and siege, e.g. `?matchup britons franks`. Built from the tech trees, civ bonuses and unit counters,
   so it follows patches; it's a solid plan, not a pro build order. Also lists the tech tree edges of
-  both civs.
+  both civs. Add a map for a plan that fits it, e.g. `?matchup franks britons arena`: closed maps favour
+  a Fast Castle, open maps early aggression, water maps start with the navy. It also shows how both
+  civs rank on that map and their win rates there.
 - `?quiz [civs|counters|units|matchups]` - Multiple-choice questions generated from the game data. Wrong
   answers come back within minutes, right ones after longer and longer breaks (spaced repetition).
   `matchups` asks civ-vs-civ questions with the same logic as `?matchup`: what counters a civ's main army
@@ -115,8 +117,8 @@ All commands work with the prefix (`?civ Britons`) or as slash commands (`/civ`)
   ([aoe2-guide](https://aoe2-guide.vercel.app/data)) is recent, real ladder win rates are shown next to
   the picks. Add a civ to ask how good it is on that map: `?map arabia franks` or
   `?map black forest team britons` gives its rank among all civs (pocket and flank for team games), where
-  it ranks in each thing the map rewards (early aggression, Castle Age army, late game, navy) and its win
-  rate there. Without a map it lists the current ranked pool, found from recent ladder games on
+  it ranks in each thing the map rewards (early aggression, Castle Age army, late game, navy), a short
+  game plan for that map and its win rate there. Without a map it lists the current ranked pool, found from recent ladder games on
   aoe2companion.
 - `?analyze` + a replay file - Age-up times, opening, build order, Castle Age and Imperial army, eco
   upgrades, villagers and APM for every player, and for 1v1s how it compares to the `?matchup` plan.
